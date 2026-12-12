@@ -51,5 +51,8 @@ an empty shell. Same policy as above, per request; a few run at once per host
 Using it needs `net.browse` (owners hold `*`). Environment knobs:
 `SANDBOXOS_BRAIWSER_MAX` (host total, default 4), `SANDBOXOS_BRAIWSER_PER_SANDBOX` (2),
 `SANDBOXOS_BRAIWSER_IDLE_MS` (180000 — a session nobody watches is closed; the window
-remembers its address and reopens there), `SANDBOXOS_BRAIWSER_NO_SANDBOX=1` (Chromium
-without its own sandbox, for a root container where the container is the boundary).
+remembers its address and reopens there).
+
+Chromium must start with its native sandbox. A sandbox failure stops the launch.
+The old `SANDBOXOS_BRAIWSER_NO_SANDBOX` setting has no effect. For the production
+Linux service, see [per-session isolation](../../deploy/braiwser/README.md).

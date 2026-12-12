@@ -289,3 +289,34 @@ test("net.browse: an agent reads a JavaScript-rendered page through Braiwser, un
     app.close(); _resetKernels(); closeDb();
   }
 });
+
+test("Chromium fails closed on sandbox errors and never inherits gateway secrets", async () => {
+  const root = fs.mkdtempSync(path.join(TEST_HOME, "driver-"));
+  const driver = path.join(root, pin.driver);
+  const core = path.join(root, "node_modules/playwright-core");
+  fs.mkdirSync(path.dirname(driver), { recursive: true });
+  fs.mkdirSync(core, { recursive: true });
+  fs.writeFileSync(driver, "exports.createPlaywrightDriver = options => options;");
+  fs.writeFileSync(path.join(core, "index.js"), `
+    exports.calls = [];
+    exports.chromium = { launch: async options => {
+      exports.calls.push(options);
+      throw new Error("No usable sandbox");
+    }};
+  `);
+  const previous = process.env.SANDBOXOS_BRAIWSER_NO_SANDBOX;
+  process.env.SANDBOXOS_BRAIWSER_NO_SANDBOX = "1";
+  process.env.BRAIWSER_TEST_SECRET = "private";
+  try {
+    const { playwright, chromiumSandbox } = loadDriver({ ready: true, root });
+    assert.equal(chromiumSandbox, true);
+    await assert.rejects(playwright.chromium.launch({ chromiumSandbox: true }), /No usable sandbox/);
+    assert.equal(playwright.calls.length, 1);
+    assert.equal(playwright.calls[0].chromiumSandbox, true);
+    assert.equal(playwright.calls[0].env.BRAIWSER_TEST_SECRET, undefined);
+  } finally {
+    if (previous === undefined) delete process.env.SANDBOXOS_BRAIWSER_NO_SANDBOX;
+    else process.env.SANDBOXOS_BRAIWSER_NO_SANDBOX = previous;
+    delete process.env.BRAIWSER_TEST_SECRET;
+  }
+});

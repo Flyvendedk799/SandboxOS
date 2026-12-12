@@ -1,0 +1,10 @@
+#!/bin/sh
+set -eu
+# Playwright speaks CDP on descriptors 3 and 4. Keep logs off the protocol.
+exec 3<&0 4>&1 </dev/null 1>&2
+exec /opt/braiwser/chrome-linux64/chrome \
+  --headless --remote-debugging-pipe --no-startup-window \
+  --user-data-dir=/tmp/profile --disable-dev-shm-usage \
+  --no-first-run --no-default-browser-check --disable-background-networking \
+  --disable-component-update --disable-sync --disable-extensions \
+  --disable-default-apps --password-store=basic --mute-audio --hide-scrollbars

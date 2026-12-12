@@ -1,0 +1,13 @@
+[Unit]
+Description=SandboxOS browser session socket
+
+[Socket]
+ListenStream=/run/braiwser.sock
+SocketUser=shapp3020
+SocketMode=0600
+Accept=yes
+MaxConnections=8
+RemoveOnStop=yes
+
+[Install]
+WantedBy=sockets.target

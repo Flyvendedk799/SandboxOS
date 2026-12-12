@@ -1,0 +1,33 @@
+[Unit]
+Description=Isolated SandboxOS browser %i
+
+[Service]
+DynamicUser=yes
+User=br-%i
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6 AF_NETLINK
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectProc=invisible
+ProtectHome=yes
+ProtectSystem=strict
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+NoNewPrivileges=yes
+CapabilityBoundingSet=
+InaccessiblePaths=/var/lib /srv /mnt
+TemporaryFileSystem=/run:ro
+BindReadOnlyPaths=/run/systemd/resolve/stub-resolv.conf
+Environment=HOME=/tmp
+UMask=0077
+MemoryMax=1G
+MemorySwapMax=0
+CPUQuota=100%
+TasksMax=256
+IPAddressDeny=0.0.0.0/8 localhost link-local 10.0.0.0/8 172.16.0.0/12 192.168.0.0/16 100.64.0.0/10 fc00::/7
+IPAddressAllow=127.0.0.53
+StandardInput=socket
+StandardOutput=socket
+StandardError=journal
+ExecStart=/opt/braiwser/launch
+TimeoutStopSec=5s

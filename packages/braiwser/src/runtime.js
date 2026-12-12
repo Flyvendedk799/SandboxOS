@@ -93,8 +93,6 @@ export function installRuntime({ root = defaultRuntimeRoot(), script = path.join
 
 // ── loading the driver ──────────────────────────────────────────────────────
 
-let warnedNoSandbox = false;
-
 /**
  * Braiwser's Playwright driver, loaded from the installed runtime, configured for a
  * server: headless, a standard user agent (headless Chromium's own is refused by
@@ -113,31 +111,18 @@ export function loadDriver(status = inspectRuntime()) {
       if (process.platform === "darwin" && options.headless) {
         options = { ...options, args: [...(options.args ?? []), "--disable-gpu"] };
       }
-      let browser;
-      try {
-        browser = await real.chromium.launch(options);
-      } catch (e) {
-        // Many Linux hosts (Ubuntu 23.10+ AppArmor, unprivileged containers) do not let
-        // Chromium build its own sandbox. Playwright's own default is to run without it;
-        // do that rather than leave the Browser unable to start, and say so once.
-        if (!options?.chromiumSandbox || !/sandbox/i.test(String(e?.message))) throw e;
-        if (!warnedNoSandbox) {
-          warnedNoSandbox = true;
-          console.warn("braiwser: this host cannot run Chromium's own sandbox; running without it (set SANDBOXOS_BRAIWSER_NO_SANDBOX=1 to say so explicitly)");
-        }
-        browser = await real.chromium.launch({ ...options, chromiumSandbox: false, args: [...(options.args ?? []), "--disable-dev-shm-usage"] });
-      }
+      // A sandbox failure must stop the launch, including on root and CI hosts.
+      // Never pass gateway credentials through to browser children.
+      const env = Object.fromEntries(Object.entries(process.env).filter(([key]) =>
+        /^(HOME|PATH|LANG|LC_.*|TZ|TMPDIR|TEMP|TMP|SystemRoot|USERPROFILE|LOCALAPPDATA|DISPLAY|XDG_RUNTIME_DIR)$/i.test(key)));
+      const browser = await real.chromium.launch({ ...options, env, chromiumSandbox: true });
       const newContext = browser.newContext.bind(browser);
       browser.newContext = (o = {}) => newContext({ ...o, serviceWorkers: "block" });
       return browser;
     },
   };
-  // Chromium cannot build its own sandbox as root inside a container; there the
-  // container is the boundary, and the operator says so explicitly.
-  const chromiumSandbox = process.env.SANDBOXOS_BRAIWSER_NO_SANDBOX !== "1"
-    && !(typeof process.getuid === "function" && process.getuid() === 0);
   return createPlaywrightDriver({
     playwright: { ...real, chromium }, executablePath: status.executablePath,
-    standardUserAgent: true, chromiumSandbox, navigationTimeoutMs: 20000,
+    standardUserAgent: true, chromiumSandbox: true, navigationTimeoutMs: 20000,
   });
 }

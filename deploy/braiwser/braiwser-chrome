@@ -1,0 +1,7 @@
+abi <abi/4.0>,
+include <tunables/global>
+
+# Only the administrator-installed executable may create Chromium's namespaces.
+profile braiwser-chrome /opt/braiwser/chrome-linux64/chrome flags=(unconfined) {
+  userns,
+}

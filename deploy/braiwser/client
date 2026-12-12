@@ -1,0 +1,23 @@
+#!/usr/bin/python3 -I
+"""Bridge Playwright's two pipe descriptors to one isolated browser session."""
+import os
+import socket
+import threading
+
+
+def send_commands():
+    try:
+        with os.fdopen(3, 'rb', buffering=0) as commands:
+            while data := commands.read(65536):
+                session.sendall(data)
+    finally:
+        session.shutdown(socket.SHUT_WR)
+
+
+with socket.socket(socket.AF_UNIX) as session:
+    session.connect('/run/braiwser.sock')
+    threading.Thread(target=send_commands, daemon=True).start()
+    with session.makefile('rb', buffering=0) as replies, os.fdopen(4, 'wb') as output:
+        while data := replies.read(65536):
+            output.write(data)
+            output.flush()
