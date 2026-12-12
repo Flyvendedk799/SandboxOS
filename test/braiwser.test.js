@@ -320,3 +320,65 @@ test("Chromium fails closed on sandbox errors and never inherits gateway secrets
     delete process.env.BRAIWSER_TEST_SECRET;
   }
 });
+
+test("a prepared browser is assigned once and never shared or recycled", async () => {
+  const driver = fakeDriver();
+  const mgr = new BraiwserSessions({ loadDriver: () => driver, maxSessions: 2 });
+  await Promise.all([mgr.warm(), mgr.warm()]);
+  assert.equal(driver.opened.length, 1);
+  assert.equal(mgr.sessions.size, 0);
+  assert.equal(driver.opened[0].routes.length, 0);
+  const a = await mgr.open({ sandboxId: "a", windowId: "win", width: 900, height: 600 });
+  assert.deepEqual(a.page()._raw.viewportSize(), { width: 900, height: 600 });
+  assert.equal(a.session, driver.opened[0]);
+  assert.equal(a.session.routes.length, 1);
+  await mgr.warm();
+  const b = await mgr.open({ sandboxId: "b", windowId: "win" });
+  assert.notEqual(a.session, b.session);
+  await mgr.warm();
+  assert.equal(driver.opened.length, 2);
+  await mgr.close(a.key);
+  await mgr.warm();
+  assert.equal(driver.opened.length, 3);
+  await mgr.closeAll();
+  assert.ok(driver.opened.every(s => s.closed));
+});
+
+test("interactive Braiwser accepts input while page resources are still loading", { skip: !REAL }, async () => {
+  let release, started;
+  const waiting = new Promise(resolve => { started = resolve; });
+  const site = http.createServer((req, res) => {
+    if (req.url === "/slow") {
+      release = () => res.end();
+      started();
+      return;
+    }
+    res.writeHead(200, { "content-type": "text/html" });
+    res.end('<input id="q"><img src="/slow">');
+  });
+  await new Promise(resolve => site.listen(0, "127.0.0.1", resolve));
+  const mgr = new BraiwserSessions({ interactive: true, loadDriver: () => loadDriver(inspectRuntime(REAL)),
+    resolvePort: async () => ({ host: "127.0.0.1", port: site.address().port }) });
+  try {
+    await mgr.warm();
+    const rec = await mgr.open({ sandboxId: "test", windowId: "w" });
+    await assert.rejects(rec.navigate("https://name:password@example.org/"), /credentials/);
+    const navigation = rec.navigate("localhost:3000");
+    let timer;
+    try {
+      await Promise.race([Promise.all([navigation, waiting]), new Promise((_, reject) => {
+        timer = setTimeout(() => reject(Error("blocked by unfinished image")), 8000);
+      })]);
+    } finally { clearTimeout(timer); }
+    const raw = rec.page()._raw;
+    await raw.focus("#q");
+    await rec.input({ kind: "text", text: "ready" });
+    assert.equal(await raw.inputValue("#q"), "ready");
+    assert.notEqual(await raw.evaluate(() => document.readyState), "complete");
+  } finally {
+    release?.();
+    await mgr.closeAll();
+    site.close();
+    site.closeAllConnections();
+  }
+});

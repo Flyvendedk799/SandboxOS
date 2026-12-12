@@ -41,3 +41,31 @@ test("Braiwser drops stale frames under pressure and detaches on close", async (
   assert.ok(detached);
   assert.equal(rec.stopStream, undefined);
 });
+
+test("motion collapses behind a slow input without moving a click", async () => {
+  const events = [];
+  let release;
+  const waiting = new Promise(resolve => { release = resolve; });
+  const ws = Object.assign(new EventEmitter(), { send() {}, close() {} });
+  const client = Object.assign(new EventEmitter(), { async send() {}, async detach() {} });
+  const page = { _raw: { viewportSize: () => ({}) } };
+  const rec = {
+    session: { _context: { newCDPSession: async () => client } },
+    touch() {}, page: () => page, describe: async () => ({}),
+    async input(event) { events.push(event); await waiting; },
+  };
+  streamWindow(rec, ws, () => true);
+  try {
+    const send = input => ws.emit("message", Buffer.from(JSON.stringify(input)));
+    send({ kind: "key", key: "Enter" });
+    for (let x = 0; x < 100; x++) send({ kind: "move", x, y: 1 });
+    send({ kind: "click", x: 99, y: 1 });
+    for (let i = 0; i < 10; i++) send({ kind: "scroll", deltaX: 0, deltaY: 15 });
+    release();
+    await wait(0);
+    assert.deepEqual(events, [
+      { kind: "key", key: "Enter" }, { kind: "move", x: 99, y: 1 },
+      { kind: "click", x: 99, y: 1 }, { kind: "scroll", deltaX: 0, deltaY: 150 },
+    ]);
+  } finally { rec.stopStream(); }
+});

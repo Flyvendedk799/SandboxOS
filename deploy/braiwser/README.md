@@ -52,3 +52,15 @@ entries in /proc/PID/status for nested NSpid values and Seccomp mode 2.
 Verify both windows can load a public page and that closing them stops their
 units. For launch errors inspect `journalctl -u 'braiwser@*'`. Keep the gateway
 override in place if a worker fails so launches stop until the worker is fixed.
+
+## Startup and input latency
+
+On this socket deployment the gateway prepares one blank browser within the
+configured session limit and checks every ten seconds for room to replace it.
+Each prepared process is assigned only once, with the window's viewport and
+request policy installed before navigation. A used process is never offered to
+another window. This costs one idle Chromium process when capacity is available.
+Set `SANDBOXOS_BRAIWSER_WARM=0` to disable preparation.
+
+Interactive navigation returns when the new document commits. Browser input
+can proceed while images load. Agent navigation still waits for the full page.

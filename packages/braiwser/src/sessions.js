@@ -27,8 +27,9 @@ export class BraiwserSessions {
    *        Where `localhost:<port>` goes for this Sandbox; throws a readable Error to refuse.
    * @param {(sandboxId: string) => object} [o.policyFor]  the Sandbox's net egress policy
    */
-  constructor({ loadDriver, resolvePort, policyFor = () => null, maxSessions = 4, maxPerSandbox = 2, idleMs = 3 * 60_000, now = () => Date.now() } = {}) {
+  constructor({ loadDriver, resolvePort, interactive = false, policyFor = () => null, maxSessions = 4, maxPerSandbox = 2, idleMs = 3 * 60_000, now = () => Date.now() } = {}) {
     this.loadDriver = loadDriver;
+    this.interactive = interactive;
     this.resolvePort = resolvePort;
     this.policyFor = policyFor;
     this.maxSessions = maxSessions;
@@ -70,8 +71,51 @@ export class BraiwserSessions {
     if (this.sessions.size + othersOpening >= this.maxSessions) {
       throw new BraiwserError("BUSY", "Every browser on this host is in use. Close a Braiwser window and try again.", 429);
     }
+    // Claim a never-used process synchronously. A claimed browser is never
+    // returned to the spare slot, even if setup fails.
+    const spare = this.spare;
+    this.spare = null;
+    let rec = await spare;
+    if (rec?.session._browser?.isConnected() === false) rec = null;
+    if (rec) {
+      rec.key = key;
+      rec.sandboxId = sandboxId;
+      rec.windowId = windowId;
+      rec.touch();
+    } else {
+      rec = await this._launch(width, height, { key, sandboxId, windowId });
+    }
+    try {
+      await rec.installPolicy();
+      if (spare && width && height) await rec.resize(width, height);
+    } catch (e) { await rec.session.close().catch(() => {}); throw e; }
+    rec.activePageId = [...rec.session.pages.keys()][0];
+    this.sessions.set(key, rec);
+    if (url && url !== "about:blank") rec.navigate(url).catch(() => {});
+    return rec;
+  }
+
+  // The spare has a blank profile and only the driver's deny-all filter.
+  // Reserve at most one slot within the configured host limit.
+  warm() {
+    if (!this.spare && this.sessions.size + this.opening.size < this.maxSessions) {
+      const spare = this._launch(1280, 800, {}).then(rec => {
+        rec.session._browser?.once("disconnected", () => {
+          if (this.spare === spare) this.spare = null;
+        });
+        return rec;
+      }).catch(() => {
+        if (this.spare === spare) this.spare = null;
+        return null;
+      });
+      this.spare = spare;
+    }
+    return this.spare;
+  }
+
+  async _launch(width, height, identity) {
     this._driver ??= this.loadDriver();
-    const rec = new Session(this, { key, sandboxId, windowId });
+    const rec = new Session(this, identity);
     rec.session = await this._driver.open({
       mode: "headless",
       viewport: { width: clampSize(width, 1280), height: clampSize(height, 800) },
@@ -80,12 +124,6 @@ export class BraiwserSessions {
       requestFilter: () => "block",
       onPageEvent: (event) => rec.onPageEvent(event),
     });
-    try {
-      await rec.installPolicy();
-    } catch (e) { await rec.session.close().catch(() => {}); throw e; }
-    rec.activePageId = [...rec.session.pages.keys()][0];
-    this.sessions.set(key, rec);
-    if (url && url !== "about:blank") rec.navigate(url).catch(() => {});
     return rec;
   }
 
@@ -107,7 +145,13 @@ export class BraiwserSessions {
     return stale.length;
   }
 
-  async closeAll() { for (const key of [...this.sessions.keys()]) await this.close(key); }
+  async closeAll() {
+    const spare = this.spare;
+    this.spare = null;
+    for (const key of [...this.sessions.keys()]) await this.close(key);
+    const unused = await spare;
+    if (unused) await unused.session.close().catch(() => {});
+  }
 }
 
 class Session {
@@ -241,7 +285,9 @@ class Session {
     const page = this.page() ?? await this.session.newPage();
     this.activePageId = page.pageId;
     if (url === "about:blank") { await page._raw.goto("about:blank").catch(() => {}); return { url, outcome: "ready" }; }
-    const result = await page.navigate(url);
+    const result = this.owner.interactive
+      ? await this.owner._driver.navigateInteractive(page, url)
+      : await page.navigate(url);
     return { url, outcome: result?.outcome ?? null, status: result?.status ?? null };
   }
 
@@ -269,7 +315,9 @@ class Session {
   async resize(width, height) {
     const page = this.page();
     if (!page) return;
-    await page._raw.setViewportSize({ width: clampSize(width, 1280), height: clampSize(height, 800) });
+    const next = { width: clampSize(width, 1280), height: clampSize(height, 800) };
+    const current = page._raw.viewportSize();
+    if (current?.width !== next.width || current?.height !== next.height) await page._raw.setViewportSize(next);
   }
 
   async tab(op, id) {

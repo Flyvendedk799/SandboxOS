@@ -102,7 +102,7 @@ export function installRuntime({ root = defaultRuntimeRoot(), script = path.join
 export function loadDriver(status = inspectRuntime()) {
   if (!status.ready) throw Object.assign(new Error(`Braiwser runtime is not installed (${status.reason})`), { code: "BRAIWSER_UNAVAILABLE" });
   const req = createRequire(path.join(status.root, "package.json"));
-  const { createPlaywrightDriver } = req(`./${pin.driver}`);
+  const { createPlaywrightDriver, validateNavigationUrl } = req(`./${pin.driver}`);
   const real = req("playwright-core");
   const chromium = {
     launch: async (options) => {
@@ -121,8 +121,21 @@ export function loadDriver(status = inspectRuntime()) {
       return browser;
     },
   };
-  return createPlaywrightDriver({
+  const driver = createPlaywrightDriver({
     playwright: { ...real, chromium }, executablePath: status.executablePath,
     standardUserAgent: true, chromiumSandbox: true, navigationTimeoutMs: 20000,
   });
+  // Interactive windows must accept input while subresources are still
+  // loading. Agent reads keep the driver's full load barrier.
+  driver.navigateInteractive = async (page, url) => {
+    const target = validateNavigationUrl(url);
+    try {
+      const response = await page._raw.goto(target, { waitUntil: "commit", timeout: 20000 });
+      return { outcome: "ready", status: response?.status() ?? null };
+    } catch (error) {
+      if (error.name === "TimeoutError") return { outcome: "timeout" };
+      return { outcome: /ERR_ABORTED|interrupted by another navigation/.test(error.message) ? "cancelled" : "failed" };
+    }
+  };
+  return driver;
 }

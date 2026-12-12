@@ -1,5 +1,6 @@
 // Gateway entry point — boot the SandboxOS spine.
 
+import { inspectRuntime } from "../../../packages/braiwser/src/index.js";
 import { safeSpawn } from "../../../packages/cell/src/spawn.js";
 import { hostReport } from "../../../packages/cell/src/shell.js";
 import config from "../../../packages/config/src/config.js";
@@ -66,6 +67,12 @@ setInterval(() => cronTick().catch((e) => console.error("cron:", e.message)), 10
 setInterval(() => reapDesktopTrials().catch(e => console.error("desktop trials:", e.message)), 60_000).unref();
 setInterval(() => scheduler.reapIdle().catch((e) => console.error("reaper:", e.message)), 30_000).unref();
 setInterval(() => { try { reapIdleSessions(); } catch (e) { console.error("pty reaper:", e.message); } }, 5 * 60_000).unref();
+// Keep one unassigned isolated browser ready on socket-activated hosts.
+if (process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE === "/opt/braiwser/client" && process.env.SANDBOXOS_BRAIWSER_WARM !== "0") {
+  const prepare = () => { if (inspectRuntime().ready) braiwser.warm(); };
+  setTimeout(prepare, 1000).unref();
+  setInterval(prepare, 10000).unref();
+}
 setInterval(() => braiwser.reap().catch((e) => console.error("braiwser reaper:", e.message)), 30_000).unref();
 setInterval(() => { try { purgeExpiredSessions(); } catch (e) { console.error("session purge:", e.message); } }, 60 * 60_000).unref();
 

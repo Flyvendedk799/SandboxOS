@@ -1079,7 +1079,7 @@ const browser = {
         if (pendingNavigation !== null) {
           const destination = pendingNavigation;
           pendingNavigation = null;
-          await go(destination);
+          void go(destination);
         }
         if (address === BRAIWSER_HOME && (!data.url || data.url === BRAIWSER_HOME)) showStart(); else overlay.hidden = true;
         kick(4000);
@@ -1232,12 +1232,20 @@ const browser = {
     let wheel = { x: 0, y: 0 }, wheelTimer = null;
     view.addEventListener("wheel", (e) => {
       e.preventDefault();
-      wheel.x += e.deltaX; wheel.y += e.deltaY;
-      if (!wheelTimer) wheelTimer = setTimeout(() => {
-        const clamp = (n) => Math.max(-4096, Math.min(4096, Math.round(n)));
-        send({ kind: "scroll", deltaX: clamp(wheel.x), deltaY: clamp(wheel.y) });
-        wheel = { x: 0, y: 0 }; wheelTimer = null;
-      }, stream ? 16 : 40);
+      const unit = e.deltaMode === 1 ? 16 : e.deltaMode === 2 ? view.clientHeight : 1;
+      wheel.x += e.deltaX * unit; wheel.y += e.deltaY * unit;
+      if (wheelTimer) return;
+      const flush = () => {
+        const clamp = n => Math.max(-4096, Math.min(4096, Math.round(n)));
+        const deltaX = clamp(wheel.x), deltaY = clamp(wheel.y);
+        wheel.x -= Math.round(wheel.x); wheel.y -= Math.round(wheel.y);
+        wheelTimer = null;
+        if (deltaX || deltaY) send({ kind: "scroll", deltaX, deltaY });
+      };
+      // The stream combines motion at dispatch time, so the first scroll
+      // can leave immediately. Only batch the HTTP fallback here.
+      if (stream?.readyState === WebSocket.OPEN) flush();
+      else wheelTimer = setTimeout(flush, 40);
     }, { passive: false });
     view.addEventListener("keydown", (e) => {
       // Paste arrives as its own event with the text; let the browser raise it.

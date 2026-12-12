@@ -116,6 +116,7 @@ export async function reapDesktopTrials() {
 const braiwserOwners = new Map(); // sandboxId → principalId that last opened a window
 export const braiwser = new BraiwserSessions({
   loadDriver: () => loadBraiwserDriver(),
+  interactive: true,
   maxSessions: Number(process.env.SANDBOXOS_BRAIWSER_MAX ?? 4),
   maxPerSandbox: Number(process.env.SANDBOXOS_BRAIWSER_PER_SANDBOX ?? 2),
   idleMs: Number(process.env.SANDBOXOS_BRAIWSER_IDLE_MS ?? 3 * 60_000),

@@ -39,7 +39,20 @@ export function streamWindow(rec, ws, authorized) {
     pending = null;
   }
 
-  let queue = Promise.resolve(), queued = 0;
+  // Chromium can dispatch a wheel event more slowly than a touchpad
+  // produces them. Collapse adjacent motion without crossing clicks or keys.
+  const inputs = [];
+  let dispatching = false;
+  async function dispatch() {
+    if (dispatching) return;
+    dispatching = true;
+    try {
+      while (inputs.length && !stopped) {
+        const input = inputs.shift();
+        try { await rec.input(input); } catch { /* a closing tab can refuse input */ }
+      }
+    } finally { dispatching = false; }
+  }
   ws.on("message", bytes => {
     if (stopped) return;
     if (bytes.length > 32768) return stop();
@@ -49,13 +62,24 @@ export function streamWindow(rec, ws, authorized) {
       return flush();
     }
     if (text === "ping") return ws.send("{}");
-    if (queued >= 128) return stop();
     let input;
     try { input = JSON.parse(text); } catch { return stop(); }
-    queued++;
-    queue = queue.then(() => {
-      if (!stopped) return rec.input(input);
-    }).catch(() => {}).finally(() => { queued--; });
+    const lastInput = inputs.at(-1);
+    if (input?.kind === "move" && lastInput?.kind === "move") {
+      inputs[inputs.length - 1] = input;
+      return;
+    }
+    if (input?.kind === "scroll" && lastInput?.kind === "scroll") {
+      const dx = lastInput.deltaX + input.deltaX, dy = lastInput.deltaY + input.deltaY;
+      if (Number.isFinite(dx) && Number.isFinite(dy) && Math.max(Math.abs(dx), Math.abs(dy)) <= 4096) {
+        lastInput.deltaX = dx;
+        lastInput.deltaY = dy;
+        return;
+      }
+    }
+    if (inputs.length >= 128) return stop();
+    inputs.push(input);
+    dispatch();
   });
 
   async function update() {
