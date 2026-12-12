@@ -16,17 +16,37 @@ import { call } from "./client.js";
 
 /** Run `fn` now and on an interval; returns a stopper. */
 function loop(fn, ms) {
-  let alive = true;
-  const tick = async () => { if (alive) { try { await fn(); } catch { /* a widget must never break the desktop */ } } };
+  let busy = false, missed = false;
+  const tick = async () => {
+    if (document.hidden) { missed = true; return; }
+    if (busy) return;
+    busy = true;
+    missed = false;
+    try { await fn(); } catch { /* a widget must never break the desktop */ }
+    finally { busy = false; }
+  };
+  const resume = () => { if (missed && !document.hidden) tick(); };
+  document.addEventListener("visibilitychange", resume);
   tick();
   const id = setInterval(tick, ms);
-  return () => { alive = false; clearInterval(id); };
+  return () => { clearInterval(id); document.removeEventListener("visibilitychange", resume); };
 }
 
-const bar = (label, value, pct, color) => h("div.w-bar", null,
-  h("div.row", null, h("span", label), h("span", value)),
-  h("div.track", h("i", { style: { width: `${Math.max(0, Math.min(100, pct))}%`, background: color ?? "var(--os-accent)" } })),
-);
+function setText(el, value) {
+  if (el.textContent !== value) el.textContent = value;
+}
+
+function bar(label) {
+  const value = h("span");
+  const level = h("i");
+  const el = h("div.w-bar", null,
+    h("div.row", null, h("span", label), value), h("div.track", level));
+  return { el, update(text, percent, title) {
+    setText(value, text);
+    level.style.width = `${Math.max(0, Math.min(100, percent))}%`;
+    if (el.title !== title) el.title = title;
+  } };
+}
 
 // ── the widgets ─────────────────────────────────────────────────────────────
 
@@ -47,31 +67,27 @@ const clock = {
 
 const load = {
   mount(host) {
-    const body = h("div.w-bars", h("span.dim", { style: { fontSize: "11px" } }, "reading…"));
-    fill(host, h("div.w-label", "System load"), body);
+    const cpu = bar("CPU"), memory = bar("Memory");
+    const disk = h("span"), processes = h("span"), tools = h("span");
+    const status = h("span.dim", { style: { fontSize: "11px" } }, "reading…");
+    const body = h("div.w-bars", { hidden: true }, cpu.el, memory.el,
+      h("div.w-bar", h("div.row", null, h("span", "Disk"), disk)),
+      h("div.row", { style: { display: "flex", justifyContent: "space-between", fontSize: "11px", color: "var(--os-text-3)" } }, processes, tools));
+    fill(host, h("div.w-label", "System load"), status, body);
     return watchMetrics((m) => {
-      if (!m) { fill(body, h("span.dim", { style: { fontSize: "11px" } }, "metrics unavailable")); return; }
-      const cpu = m.cpu?.percent;
+      status.hidden = !!m;
+      body.hidden = !m;
+      if (!m) { setText(status, "metrics unavailable"); return; }
+      cpu.update(cpuText(m.cpu), m.cpu?.percent ?? 0, m.cpu?.sampleMs
+        ? `Share of ${m.cpu.cores} vCPU over ${m.cpu.sampleMs} ms` : "Desktop CPU usage");
       const mem = m.memory;
-      const rows = [];
-      const cpuRow = bar("CPU", cpuText(m.cpu), cpu ?? 0);
-      cpuRow.title = m.cpu?.sampleMs
-        ? `Share of ${m.cpu.cores} vCPU over ${m.cpu.sampleMs} ms`
-        : "Desktop CPU usage";
-      rows.push(cpuRow);
       if (mem?.total && mem.used != null) {
-        const memoryRow = bar("Memory", `${memoryText(mem.used)} / ${fmtBytes(mem.total)}`, (mem.used / mem.total) * 100);
-        memoryRow.title = mem.file != null
-          ? `Total charged memory, including ${memoryText(mem.file)} of file cache`
-          : "Desktop memory usage";
-        rows.push(memoryRow);
-      } else {
-        rows.push(bar("Memory", "—", 0));
-      }
-      rows.push(h("div.w-bar", h("div.row", null, h("span", "Disk"), h("span", fmtBytes(m.disk?.bytes)))));
-      rows.push(h("div.row", { style: { display: "flex", justifyContent: "space-between", fontSize: "11px", color: "var(--os-text-3)" } },
-        h("span", `${m.processes ?? "—"} processes`), h("span", `${m.tools ?? "—"} tools`)));
-      fill(body, ...rows);
+        memory.update(`${memoryText(mem.used)} / ${fmtBytes(mem.total)}`, mem.used / mem.total * 100,
+          mem.file != null ? `Total charged memory, including ${memoryText(mem.file)} of file cache` : "Desktop memory usage");
+      } else memory.update("—", 0, "Desktop memory unavailable");
+      setText(disk, fmtBytes(m.disk?.bytes));
+      setText(processes, `${m.processes ?? "—"} processes`);
+      setText(tools, `${m.tools ?? "—"} tools`);
     });
   },
 };

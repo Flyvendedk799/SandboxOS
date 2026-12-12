@@ -5,19 +5,25 @@
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
   <title>SandboxOS</title>
   <link rel="icon" href="/favicon.ico" />
-  <link rel="stylesheet" href="/static/os.css" />
+  <link rel="stylesheet" href="/static/os.css?v=motion-1" />
   <!-- The machine's own theme is compiled from its OS document and linked at
        runtime by js/os/client.js, so it can change without a reload. -->
   <script type="importmap">{"imports": {
-    "/static/js/os/widgets.js": "/static/js/os/widgets.js?v=live-metrics-1",
-    "/static/js/os/shell.js": "/static/js/os/shell.js?v=live-metrics-1",
+    "/static/js/os/wm.js": "/static/js/os/wm.js?v=motion-1",
+    "/static/js/os/widgets.js": "/static/js/os/widgets.js?v=motion-1",
+    "/static/js/os/shell.js": "/static/js/os/shell.js?v=motion-1",
     "/static/js/os/builtins.js": "/static/js/os/builtins.js?v=live-metrics-1"
   }}</script>
+  <link rel="modulepreload" href="/static/js/core.js" />
+  <link rel="modulepreload" href="/static/js/os/client.js" />
+  <link rel="modulepreload" href="/static/js/os/shell.js?v=motion-1" />
+  <link rel="modulepreload" href="/static/js/os/wm.js?v=motion-1" />
+  <link rel="modulepreload" href="/static/js/os/builtins.js?v=live-metrics-1" />
 </head>
 <body class="os-fullscreen">
   <div id="os-root" style="height:100%"></div>
   <div class="toasts" id="toasts"></div>
   <div id="overlays"></div>
-  <script type="module" src="/static/js/os/os.js"></script>
+  <script type="module" src="/static/js/os/os.js?v=motion-1"></script>
 </body>
 </html>

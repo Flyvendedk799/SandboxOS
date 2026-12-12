@@ -144,6 +144,22 @@ test("opening, moving and closing a window are ordinary tool calls", async () =>
   assert.ok(!windows.some((w) => w.id === win.id));
 });
 
+test("dragging a background window moves and focuses it in one revision", async () => {
+  const { window: back } = await ok("open", { app: "notes" });
+  const { window: front, rev } = await ok("open", { app: "metrics" });
+  const moved = await ok("move", { id: back.id, x: 180, y: 120, raise: true, expectRev: rev });
+  assert.equal(moved.rev, rev + 1);
+  assert.equal(moved.window.x, 180);
+  assert.ok(moved.window.z > front.z);
+  const stale = await call("resize", { id: front.id, w: 420, raise: true, expectRev: rev });
+  assert.equal(stale.code, "stale_rev");
+  const sized = await ok("resize", { id: front.id, w: 420, raise: true, expectRev: moved.rev });
+  assert.equal(sized.rev, moved.rev + 1);
+  assert.ok(sized.window.z > moved.window.z);
+  await ok("close", { id: back.id });
+  await ok("close", { id: front.id });
+});
+
 test("a window cannot be opened for an app that does not exist", async () => {
   const r = await call("open", { app: "definitely-not-an-app" });
   assert.equal(r.ok, false);

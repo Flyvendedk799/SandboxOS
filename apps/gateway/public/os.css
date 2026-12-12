@@ -454,6 +454,9 @@ body.os-fullscreen .os-screen { height: 100%; border: 0; border-radius: 0; }
 .os-window.selected { border-color: var(--os-accent); box-shadow: 0 24px 60px rgba(0, 0, 0, .5); }
 .os-window.closing { animation: os-close var(--os-anim-duration) var(--os-anim-easing) forwards; }
 .os-window.dragging { transition: none; user-select: none; }
+.os-window.draggable .os-titlebar, .os-resize, .os-widget-handle, .os-sash { touch-action: none; }
+/* Avoid resampling the entire background while a surface moves. */
+.os-window.dragging, .os-widget.dragging, .os-desktop.sashing .os-window { backdrop-filter: none; }
 .os-titlebar {
   display: flex; align-items: center; gap: 8px; height: 32px; flex: none; padding: 0 10px;
   background: var(--os-titlebar); border-bottom: 1px solid var(--os-line);

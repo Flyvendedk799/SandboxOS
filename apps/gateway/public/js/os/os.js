@@ -3,13 +3,11 @@
 // This is the machine as a place: you land in it, and it looks the way you left
 // it because the desktop is a document on the server, not state in a tab.
 
-import { $, h, api, slug, toast, toastError } from "../core.js";
+import { $, h, fill, api, slug, toast, toastError } from "../core.js";
 import { mountSprite } from "./sprite.js";
 import { os, loadOs, connect, onOs, call, select } from "./client.js";
 import { createScreen } from "./shell.js";
 import { startBroker } from "./frames.js";
-import { mountAssistantWindow } from "./agent.js";
-import { createBuilder } from "./builder.js";
 import { firstRun, needsFirstRun } from "./first-run.js";
 
 mountSprite();
@@ -18,17 +16,27 @@ const root = $("#os-root");
 
 // Windows whose renderer needs more than the built-ins have: the Assistant is a
 // streaming conversation, and the Studio pane is the builder itself.
-function mountSpecial(appId, host, win, ctx) {
-  if (appId === "assistant") return mountAssistantWindow(host, win, ctx);
-  if (appId === "studio") {
-    const builder = createBuilder({});
+function mountSpecial(appId, host) {
+  if (appId !== "assistant" && appId !== "studio") return null;
+  let closed = false, stop;
+  fill(host, h("div.dim", { style: { padding: "14px" } }, "Opening…"));
+  const module = appId === "assistant" ? import("./agent.js") : import("./builder.js");
+  module.then((app) => {
+    if (closed) return;
+    if (appId === "assistant") {
+      stop = app.mountAssistantWindow(host);
+      return;
+    }
+    const builder = app.createBuilder({});
     builder.el.style.cssText = "width:100%;height:100%;border-right:0;background:transparent;";
-    host.append(builder.el);
+    fill(host, builder.el);
     builder.render();
     const off = onOs(() => builder.render());
-    return () => off();
-  }
-  return null;
+    stop = () => { off(); builder.destroy?.(); };
+  }).catch((error) => {
+    if (!closed) fill(host, h("div.dim", { style: { padding: "14px" } }, error.message));
+  });
+  return () => { closed = true; stop?.(); };
 }
 
 const screen = createScreen({

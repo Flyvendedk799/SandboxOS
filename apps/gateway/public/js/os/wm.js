@@ -45,13 +45,6 @@ export function createDesktop({ root, ctx = {} }) {
     const w = root.offsetWidth;
     return w > 0 && r.width > 0 ? r.width / w : 1;
   };
-  /** A client point in the desktop's own coordinates. */
-  const localPoint = (x, y) => {
-    const r = root.getBoundingClientRect();
-    const k = scaleOf();
-    return { x: (x - r.left) / k, y: (y - r.top) / k };
-  };
-
   const snapGhost = h("div.os-snap-ghost", { hidden: true });
   root.append(snapGhost);
   const guideV = h("div.os-guide.v", { hidden: true });
@@ -62,8 +55,8 @@ export function createDesktop({ root, ctx = {} }) {
    *  element's edge sticks to it, and a guide line says so. Local paint only. */
   const GUIDE = 6;
   function magnetize(item, kind) {
-    guideV.hidden = guideH.hidden = true;
     if (!design()) return item;
+    guideV.hidden = guideH.hidden = true;
     const d = doc();
     const others = [
       ...d.windows.filter((w) => w.id !== item.id && w.ws === d.activeWorkspace && !w.min),
@@ -87,12 +80,12 @@ export function createDesktop({ root, ctx = {} }) {
   /** The workspace's tiling tree, pruned to the windows actually on screen, as
    *  pixel boxes. Same tree, same arithmetic as the server — a second viewport
    *  gets different pixels from the same document, which is the whole point. */
-  function tileBoxes(list) {
+  function tileBoxes(list, layout) {
     const d = doc();
     const gap = d.wm.gap ?? 12;
     const rect = viewport();
     const ws = d.workspaces.find((w) => w.n === d.activeWorkspace);
-    const tree = pruneTree(ws?.layout, list.map((w) => w.id));
+    const tree = pruneTree(layout ?? ws?.layout, list.map((w) => w.id));
     const boxes = treeBoxes(tree, { x: 0, y: 0, w: rect.w, h: rect.h }, gap);
     const out = new Map();
     for (const [id, b] of boxes) {
@@ -135,35 +128,44 @@ export function createDesktop({ root, ctx = {} }) {
   }
 
   function startSash(e, s) {
-    if (e.button !== 0) return;
+    if (e.button !== 0 || stopPointer) return;
+    const k = scaleOf();
     e.preventDefault();
     e.stopPropagation();
     sashGesture = { s, sx: e.clientX, sy: e.clientY, ratio: s.ratio, rev: doc().rev };
     root.classList.add("sashing");
+    const handle = e.currentTarget;
     const onMove = (ev) => {
       if (!sashGesture) return;
-      const k = scaleOf();
       const delta = (s.dir === "row" ? ev.clientX - sashGesture.sx : ev.clientY - sashGesture.sy) / k;
       const ratio = Math.min(0.9, Math.max(0.1, s.ratio + delta / Math.max(1, s.span)));
       sashGesture.ratio = ratio;
       // Paint locally against the document's tree: the split that separates the
       // first leaf on each side is the one the server will resize too.
-      localPatch((d) => {
-        const ws = d.workspaces.find((w) => w.n === d.activeWorkspace);
-        if (ws?.layout) ws.layout = setRatioBetween(ws.layout, s.a, s.b, ratio);
-      });
+      const d = doc();
+      const ws = d.workspaces.find((w) => w.n === d.activeWorkspace);
+      if (!ws?.layout) return;
+      const tree = setRatioBetween(ws.layout, s.a, s.b, ratio);
+      const tiles = tileBoxes(d.windows.filter((w) => w.ws === d.activeWorkspace && !w.min && !w.max), tree);
+      const split = tiles.sashes.find((x) => x.a === s.a && x.b === s.b);
+      if (split) {
+        handle.style.left = `${split.x}px`;
+        handle.style.top = `${split.y}px`;
+      }
+      for (const [id, box] of tiles.boxes) {
+        const entry = wins.get(id);
+        if (entry) Object.assign(entry.el.style, { left: `${box.left}px`, top: `${box.top}px`, width: `${box.width}px`, height: `${box.height}px` });
+      }
     };
-    const onUp = () => {
-      window.removeEventListener("pointermove", onMove);
+    const onUp = (cancelled) => {
       root.classList.remove("sashing");
       const g = sashGesture;
       sashGesture = null;
-      if (!g || Math.abs(g.ratio - s.ratio) < 0.002) return;
+      if (cancelled || !g || Math.abs(g.ratio - s.ratio) < 0.002) { render(); return; }
       call("tile", { id: s.a, with: s.b, ratio: Math.round(g.ratio * 1000) / 1000, expectRev: g.rev })
-        .catch((err) => { if (err?.code !== "stale_rev") toastError("Could not resize the split", err); });
+        .catch((err) => { render(); if (err?.code !== "stale_rev") toastError("Could not resize the split", err); });
     };
-    window.addEventListener("pointermove", onMove);
-    window.addEventListener("pointerup", onUp, { once: true });
+    trackPointer(e, onMove, onUp);
   }
 
   /** setRatio on the lowest common split of two leaves — the client-side twin of
@@ -253,12 +255,11 @@ export function createDesktop({ root, ctx = {} }) {
   root.addEventListener("touchend", () => clearTimeout(press), { passive: true });
   root.addEventListener("touchmove", () => clearTimeout(press), { passive: true });
 
-  function placeWindow(el, w, tiles, front) {
-    const rect = viewport();
+  function placeWindow(el, w, tiles, front, rect) {
     // On a phone, "floating windows" is the wrong answer to a real question. The
     // document does not change — the same desktop, the same revision — but only
     // the front window is shown, full-bleed, and the dock becomes the switcher.
-    if (isCompact()) {
+    if (rect.w < COMPACT_WIDTH) {
       Object.assign(el.style, { left: "0px", top: "0px", width: `${rect.w}px`, height: `${rect.h}px` });
       // Only the front window is shown, so its document z is moot here — and
       // the phone chrome (dots, shelf) must sit above it.
@@ -279,9 +280,7 @@ export function createDesktop({ root, ctx = {} }) {
   }
 
   /** Which snap region a pointer at (x,y) inside the desktop is asking for. */
-  function regionAt(x, y) {
-    const p = localPoint(x, y);
-    const v = viewport();
+  function regionAt(p, v) {
     const nearL = p.x < SNAP_EDGE;
     const nearR = v.w - p.x < SNAP_EDGE;
     const nearT = p.y < SNAP_EDGE;
@@ -597,9 +596,8 @@ export function createDesktop({ root, ctx = {} }) {
     return { el, stop, frame, kind: g.kind, propsKey: JSON.stringify(g.props) };
   }
 
-  function placeWidget(el, g, entry) {
-    const rect = viewport();
-    if (isCompact()) {
+  function placeWidget(el, g, entry, rect) {
+    if (rect.w < COMPACT_WIDTH) {
       // The shelf: same element, same widget instance, stacked instead of placed.
       if (el.parentElement !== shelfBody) shelfBody.append(el);
       Object.assign(el.style, { left: "", right: "", top: "", width: "100%", height: `${Math.min(g.h, 220)}px` });
@@ -624,38 +622,81 @@ export function createDesktop({ root, ctx = {} }) {
 
   // ── gestures ──────────────────────────────────────────────────────────────
 
-  function startDrag(e, id, kind) {
-    if (e.button !== 0) return;
-    if (kind === "win" && doc().wm.mode === "tiling") return;
-    const item = kind === "win"
-      ? doc().windows.find((w) => w.id === id)
-      : doc().widgets.find((g) => g.id === id);
-    if (!item || (kind === "win" && item.max)) return;
-    if (e.target.closest("input, textarea, select, button, a, iframe, .os-resize")) return;
+  // Coalesce high-rate pointer input. Flush the last sample before committing,
+  // even when pointerup arrives before the browser's next animation frame.
+  let stopPointer = null;
+  function trackPointer(start, paint, finish) {
+    const target = start.currentTarget;
+    const id = start.pointerId;
+    let frame = 0, pending = null;
+    const flush = () => {
+      frame = 0;
+      if (pending) paint(pending);
+      pending = null;
+    };
+    const move = (e) => {
+      if (e.pointerId !== id) return;
+      pending = e;
+      if (!frame) frame = requestAnimationFrame(flush);
+    };
+    const end = (e) => {
+      if (e?.pointerId != null && e.pointerId !== id) return;
+      window.removeEventListener("pointermove", move);
+      window.removeEventListener("pointerup", end);
+      window.removeEventListener("pointercancel", end);
+      window.removeEventListener("blur", end);
+      if (target.hasPointerCapture(id)) target.releasePointerCapture(id);
+      stopPointer = null;
+      cancelAnimationFrame(frame);
+      const cancelled = e?.type !== "pointerup";
+      if (!cancelled) flush();
+      finish(cancelled);
+    };
+    stopPointer = end;
+    // The title bar retains the pointer across embedded applications.
+    if (start.isTrusted) target.setPointerCapture(id);
+    window.addEventListener("pointermove", move);
+    window.addEventListener("pointerup", end);
+    window.addEventListener("pointercancel", end);
+    window.addEventListener("blur", end);
+  }
 
-    // The gesture holds its own painted geometry and the revision it started
-    // from. Reading them back off the document at commit time meant an agent's
-    // write arriving mid-drag replaced the drag — and the shell then wrote the
-    // agent's own position back and called it a success (goal.md invariant 12).
-    gesture = { type: "move", id, kind, sx: e.clientX, sy: e.clientY, ox: item.x, oy: item.y, region: null, rev: doc().rev, at: { x: item.x, y: item.y } };
-    (kind === "win" ? wins : widgets).get(id)?.el.classList.add("dragging");
+  function begin(e, item, kind, type) {
+    const entry = (kind === "win" ? wins : widgets).get(item.id);
+    const el = entry.el;
+    const rect = root.getBoundingClientRect();
+    const size = viewport();
+    const scale = size.w && rect.width ? rect.width / size.w : 1;
+    const x = kind === "widget" && item.pin === "right" ? el.offsetLeft : item.x;
+    const raiseOnDrop = kind === "win" && item.z < doc().zTop && !e.shiftKey;
+    // Focus and geometry must be one write. A separate focus request would
+    // change the revision while the user is still moving this window.
+    if (kind === "win") clearTimeout(raiseTimer);
+    gesture = { type, kind, id: item.id, el, rect, size, scale, raiseOnDrop,
+      sx: e.clientX, sy: e.clientY, ox: x, oy: item.y, ow: item.w, oh: item.h,
+      rev: doc().rev, region: null, at: null };
+    if (raiseOnDrop) el.style.zIndex = String(doc().zTop + 1);
+    el.classList.add("dragging");
+    if (type === "move") el.style.willChange = "translate";
     e.preventDefault();
-    window.addEventListener("pointermove", onMove);
-    window.addEventListener("pointerup", onUp, { once: true });
+    trackPointer(e, paintGesture, finishGesture);
+  }
+
+  function startDrag(e, id, kind) {
+    if (e.button !== 0 || stopPointer || isCompact()) return;
+    if (kind === "win" && doc().wm.mode === "tiling") return;
+    if (e.target.closest("input, textarea, select, button, a, iframe, .os-resize")) return;
+    const item = (kind === "win" ? doc().windows : doc().widgets).find((x) => x.id === id);
+    if (!item || (kind === "win" && item.max)) return;
+    begin(e, item, kind, "move");
   }
 
   function startResize(e, id, kind) {
-    if (e.button !== 0) return;
-    const item = kind === "win"
-      ? doc().windows.find((x) => x.id === id)
-      : doc().widgets.find((x) => x.id === id);
+    if (e.button !== 0 || stopPointer || isCompact()) return;
+    const item = (kind === "win" ? doc().windows : doc().widgets).find((x) => x.id === id);
     if (!item) return;
-    gesture = { type: "resize", id, kind, sx: e.clientX, sy: e.clientY, ow: item.w, oh: item.h, rev: doc().rev, at: { w: item.w, h: item.h } };
-    (kind === "win" ? wins : widgets).get(id)?.el.classList.add("dragging");
     e.stopPropagation();
-    e.preventDefault();
-    window.addEventListener("pointermove", onMove);
-    window.addEventListener("pointerup", onUp, { once: true });
+    begin(e, item, kind, "resize");
   }
 
   function snap(v) {
@@ -663,70 +704,65 @@ export function createDesktop({ root, ctx = {} }) {
     return Math.round(v / grid) * grid;
   }
 
-  function onMove(e) {
-    if (!gesture) return;
-    const k = scaleOf();
-    const dx = (e.clientX - gesture.sx) / k;
-    const dy = (e.clientY - gesture.sy) / k;
-
-    if (gesture.type === "move" && gesture.kind === "win") {
-      gesture.region = regionAt(e.clientX, e.clientY);
-      showGhost(gesture.region);
-    }
-
-    localPatch((d) => {
-      const list = gesture.kind === "win" ? d.windows : d.widgets;
-      const item = list.find((x) => x.id === gesture.id);
-      if (!item) return;
-      if (gesture.type === "move") {
-        item.x = Math.max(0, snap(gesture.ox + dx));
-        item.y = Math.max(0, snap(gesture.oy + dy));
-        if (gesture.kind === "widget") item.pin = "none";
-        magnetize(item, gesture.kind);
-        gesture.at = { x: item.x, y: item.y };
-      } else {
-        const min = gesture.kind === "win" ? { w: 200, h: 120 } : { w: 120, h: 80 };
-        item.w = Math.max(min.w, snap(gesture.ow + dx));
-        item.h = Math.max(min.h, snap(gesture.oh + dy));
-        gesture.at = { w: item.w, h: item.h };
+  function paintGesture(e) {
+    const g = gesture;
+    const dx = (e.clientX - g.sx) / g.scale;
+    const dy = (e.clientY - g.sy) / g.scale;
+    if (g.type === "move") {
+      if (g.kind === "win") {
+        const region = regionAt({
+          x: (e.clientX - g.rect.left) / g.scale,
+          y: (e.clientY - g.rect.top) / g.scale,
+        }, g.size);
+        if (region !== g.region) showGhost(region);
+        g.region = region;
       }
-    });
+      const box = magnetize({ id: g.id, w: g.ow, h: g.oh,
+        x: Math.max(0, snap(g.ox + dx)), y: Math.max(0, snap(g.oy + dy)) }, g.kind);
+      g.at = { x: box.x, y: box.y };
+      g.el.style.translate = `${box.x - g.ox}px ${box.y - g.oy}px`;
+    } else {
+      const w = Math.max(g.kind === "win" ? 200 : 120, snap(g.ow + dx));
+      const h = Math.max(g.kind === "win" ? 120 : 80, snap(g.oh + dy));
+      g.at = { w, h };
+      g.el.style.width = `${w}px`;
+      g.el.style.height = `${h}px`;
+    }
   }
 
-  function onUp() {
-    window.removeEventListener("pointermove", onMove);
-    snapGhost.hidden = true;
-    guideV.hidden = guideH.hidden = true;
-    if (!gesture) return;
+  function finishGesture(cancelled) {
     const g = gesture;
     gesture = null;
-    (g.kind === "win" ? wins : widgets).get(g.id)?.el.classList.remove("dragging");
-
-    // Dropped on an edge: one `desktop.snap`, and the region is what gets audited
-    // rather than a pair of coordinates nobody can read back.
-    if (g.type === "move" && g.kind === "win" && g.region) {
-      call("snap", { id: g.id, region: g.region, viewport: viewport() })
-        .catch((e) => toastError("Could not snap the window", e));
+    g.el.classList.remove("dragging");
+    g.el.style.translate = g.el.style.willChange = "";
+    snapGhost.hidden = guideV.hidden = guideH.hidden = true;
+    const item = (g.kind === "win" ? doc().windows : doc().widgets).find((x) => x.id === g.id);
+    if (!item) return;
+    if (cancelled) { render(); return; }
+    if (g.region) {
+      const box = regionBox(g.region);
+      Object.assign(g.el.style, { left: `${box.x}px`, top: `${box.y}px`, width: `${box.w}px`, height: `${box.h}px` });
+      call("snap", { id: g.id, region: g.region, viewport: viewport(), expectRev: g.rev })
+        .catch((e) => { render(); if (!e.silent) toastError("Could not snap the window", e); });
       return;
     }
-
-    const list = g.kind === "win" ? doc().windows : doc().widgets;
-    if (!list.some((x) => x.id === g.id)) return; // it was closed mid-drag
-    const moved = g.type === "move"
+    const moved = g.at && (g.type === "move"
       ? g.at.x !== g.ox || g.at.y !== g.oy
-      : g.at.w !== g.ow || g.at.h !== g.oh;
-    if (!moved) return;
-
+      : g.at.w !== g.ow || g.at.h !== g.oh);
+    if (!moved) {
+      if (g.raiseOnDrop) raise(g.id);
+      return;
+    }
     const tool = g.kind === "widget" ? "widgetSet" : g.type === "move" ? "move" : "resize";
-    const args = g.type === "move"
-      ? { id: g.id, x: g.at.x, y: g.at.y, ...(g.kind === "widget" ? { pin: "none" } : {}) }
-      : { id: g.id, w: g.at.w, h: g.at.h };
-    // Conditional on where the gesture *began*: if the document moved under it,
-    // the Kernel refuses and the shell says so, rather than either edit
-    // disappearing quietly.
-    call(tool, { ...args, expectRev: g.rev }).catch((e) => {
-      if (e?.code !== "stale_rev") toastError("Could not save the layout", e);
-    });
+    if (g.kind === "widget" && g.type === "move") g.at.pin = "none";
+    // Only the moving element changes during the drag. Notify Studio and the
+    // rest of the shell once, on release, unless a newer revision arrived.
+    if (doc().rev === g.rev) {
+      localPatch(() => Object.assign(item, g.at));
+      if (g.raiseOnDrop) g.el.style.zIndex = String(doc().zTop + 1);
+    }
+    call(tool, { id: g.id, ...g.at, ...(g.raiseOnDrop ? { raise: true } : {}), expectRev: g.rev })
+      .catch((e) => { if (!e.silent) toastError("Could not save the layout", e); });
   }
 
   // ── render ────────────────────────────────────────────────────────────────
@@ -734,13 +770,7 @@ export function createDesktop({ root, ctx = {} }) {
   function render() {
     const d = doc();
     if (!d) return;
-    // A document arriving mid-gesture must not erase what the pointer is doing.
-    // The gesture owns its element's geometry until it commits; the rest of the
-    // document is adopted as usual, so an agent's other changes still appear.
-    if (gesture?.at) {
-      const item = (gesture.kind === "win" ? d.windows : d.widgets).find((x) => x.id === gesture.id);
-      if (item) Object.assign(item, gesture.at);
-    }
+    const rect = viewport();
     root.classList.toggle("design", design());
     root.classList.toggle("tiling", d.wm.mode === "tiling");
 
@@ -750,7 +780,7 @@ export function createDesktop({ root, ctx = {} }) {
       if (!live.has(id)) { entry.stop?.(); entry.el.remove(); wins.delete(id); }
     }
     const openHere = d.windows.filter((w) => w.ws === d.activeWorkspace && !w.min);
-    const compact = isCompact();
+    const compact = rect.w < COMPACT_WIDTH;
     root.classList.toggle("compact", compact);
     dots.hidden = !compact;
     if (compact) paintDots(d);
@@ -775,7 +805,7 @@ export function createDesktop({ root, ctx = {} }) {
       entry.el.classList.toggle("front", w.id === front);
       entry.el.classList.toggle("draggable", !compact && d.wm.mode === "floating" && !w.max);
       entry.el.querySelector(".os-resize").hidden = compact || d.wm.mode === "tiling" || w.max;
-      placeWindow(entry.el, w, tiles, front);
+      if (gesture?.el !== entry.el) placeWindow(entry.el, w, tiles, front, rect);
     }
 
     // Widgets.
@@ -792,7 +822,7 @@ export function createDesktop({ root, ctx = {} }) {
       }
       entry.el.classList.toggle("selected", design() && (os.sel.id === g.id || os.sel.ids?.includes(g.id)));
       entry.el.classList.add("draggable");
-      placeWidget(entry.el, g, entry);
+      if (gesture?.el !== entry.el) placeWidget(entry.el, g, entry, rect);
     }
   }
 
@@ -890,6 +920,9 @@ export function createDesktop({ root, ctx = {} }) {
     focused,
     viewport,
     destroy() {
+      stopPointer?.();
+      clearTimeout(raiseTimer);
+      clearTimeout(nudge);
       ro.disconnect();
       offBundle();
       offHealth();

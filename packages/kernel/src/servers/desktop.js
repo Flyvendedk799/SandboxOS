@@ -962,13 +962,15 @@ export function desktopServer(deps) {
 
       move: {
         description: "Move a window — or several windows and widgets at once with items:[{id,x,y}] (one revision, one audit row: an alignment is one intention).",
-        inputSchema: obj({ id: S, x: N, y: N, items: { type: "array", items: { type: "object" } }, expectRev: N }),
+        inputSchema: obj({ id: S, x: N, y: N, items: { type: "array", items: { type: "object" } }, raise: B, expectRev: N }),
         async handler(_ctx, a) {
           const items = Array.isArray(a.items) ? a.items : a.id ? [{ id: a.id, x: a.x, y: a.y }] : [];
           if (!items.length) throw new Error("id or items required");
           const next = mutate((d) => {
             for (const it of items) {
-              const el = findWindow(d, it.id) ?? mustWidget(d, it.id);
+              const win = findWindow(d, it.id);
+              const el = win ?? mustWidget(d, it.id);
+              if (win && a.raise && a.id === win.id) win.z = ++d.zTop;
               if (it.x != null) el.x = Number(it.x);
               if (it.y != null) el.y = Number(it.y);
               if (it.pin != null && el.kind) el.pin = it.pin;
@@ -980,13 +982,15 @@ export function desktopServer(deps) {
 
       resize: {
         description: "Resize a window — or several windows and widgets at once with items:[{id,w,h}].",
-        inputSchema: obj({ id: S, w: N, h: N, items: { type: "array", items: { type: "object" } }, expectRev: N }),
+        inputSchema: obj({ id: S, w: N, h: N, items: { type: "array", items: { type: "object" } }, raise: B, expectRev: N }),
         async handler(_ctx, a) {
           const items = Array.isArray(a.items) ? a.items : a.id ? [{ id: a.id, w: a.w, h: a.h }] : [];
           if (!items.length) throw new Error("id or items required");
           const next = mutate((d) => {
             for (const it of items) {
-              const el = findWindow(d, it.id) ?? mustWidget(d, it.id);
+              const win = findWindow(d, it.id);
+              const el = win ?? mustWidget(d, it.id);
+              if (win && a.raise && a.id === win.id) win.z = ++d.zTop;
               if (it.w != null) el.w = Number(it.w);
               if (it.h != null) el.h = Number(it.h);
             }

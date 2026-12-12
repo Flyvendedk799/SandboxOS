@@ -89,6 +89,7 @@ export function createScreen({ ctx = {} } = {}) {
       panel.setAttribute("aria-modal", "true");
       const first = panel.querySelector("input, textarea, button, [tabindex]");
       (first ?? panel).focus?.();
+      if (name === "spotlight") first?.select?.();
     }
   }
   function hideOverlay() {
@@ -100,7 +101,7 @@ export function createScreen({ ctx = {} } = {}) {
 
   // ── menu bar ──────────────────────────────────────────────────────────────
   const clockEl = h("span.clock", clockText());
-  setInterval(() => { clockEl.textContent = clockText(); }, 20_000);
+  const clockTimer = setInterval(() => { clockEl.textContent = clockText(); }, 20_000);
 
   // Status icons show a reading or nothing. The "wifi" glyph is the live stream
   // to this machine (connected / reconnecting), the battery is the browser's own
@@ -126,7 +127,9 @@ export function createScreen({ ctx = {} } = {}) {
   let stopMetrics;
   function showLoad(m) {
     loadEl.hidden = !m;
-    loadEl.querySelector(".pct").textContent = cpuText(m?.cpu);
+    const label = loadEl.querySelector(".pct");
+    const text = cpuText(m?.cpu);
+    if (label.textContent !== text) label.textContent = text;
   }
   function paintLink() {
     linkEl.classList.toggle("on", !!os.connected);
@@ -134,6 +137,7 @@ export function createScreen({ ctx = {} } = {}) {
     linkEl.title = os.connected ? "Live: changes arrive as they happen" : "Reconnecting to the machine…";
   }
 
+  let menuKey;
   function renderMenubar() {
     const d = os.doc;
     if (d.shell.menubar.showStatus) stopMetrics ??= watchMetrics(showLoad);
@@ -142,6 +146,10 @@ export function createScreen({ ctx = {} } = {}) {
     // Do-not-disturb is visible, because a machine that has quietly stopped
     // telling you things should say so rather than look calm (goal.md T3.3).
     const dnd = !!d.shell.notifications.dnd;
+    const key = JSON.stringify([d.shell.menubar, d.name, d.activeWorkspace,
+      d.workspaces.map(({ n, name }) => [n, name]), unread, dnd, !!os.snap?.trial]);
+    if (key === menuKey) { paintLink(); return; }
+    menuKey = key;
     const bell = h("button.icon-btn", {
       class: dnd ? "dnd" : "",
       title: dnd ? "Do not disturb — everything is still recorded" : "Notifications",
@@ -188,9 +196,14 @@ export function createScreen({ ctx = {} } = {}) {
   }
 
   // ── dock ──────────────────────────────────────────────────────────────────
+  let dockKey, dockApps;
   function renderDock() {
     const d = os.doc;
     const cfg = d.shell.dock;
+    const key = JSON.stringify([cfg, d.activeWorkspace, d.windows.map(({ id, app, ws, z, min }) => [id, app, ws, z, min])]);
+    if (key === dockKey && dockApps === os.snap.apps) return;
+    dockKey = key;
+    dockApps = os.snap.apps;
     dock.className = `os-dock ${cfg.position}${cfg.autohide ? " autohide" : ""}`;
     dock.hidden = !cfg.visible || cfg.position === "hidden";
     const size = cfg.size;
@@ -443,8 +456,12 @@ export function createScreen({ ctx = {} } = {}) {
       else if (e.key === "Escape") hideOverlay();
     });
     search();
-    indexTools().then(() => { all.length = 0; all.push(...actions()); paint(); });
-    setTimeout(() => { input.focus(); input.select?.(); }, 0);
+    if (!toolIndex) indexTools().then(() => {
+      if (!input.isConnected) return;
+      all.length = 0;
+      all.push(...actions());
+      paint();
+    });
 
     return h("div.os-overlay.top", { onclick: hideOverlay },
       h("div.os-panel.os-spotlight", { onclick: (e) => e.stopPropagation() },
@@ -609,6 +626,6 @@ export function createScreen({ ctx = {} } = {}) {
     viewport: () => wm.viewport(),
     focused: () => wm.focused(),
     spotlight: () => showOverlay("spotlight", spotlight),
-    destroy() { stopMetrics?.(); document.removeEventListener("keydown", onKey); wm.destroy(); },
+    destroy() { clearInterval(clockTimer); stopMetrics?.(); document.removeEventListener("keydown", onKey); wm.destroy(); },
   };
 }
