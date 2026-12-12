@@ -11,6 +11,7 @@
 // different facts.
 
 import { auditRollup, recentAudit } from "../../../control-db/src/registry.js";
+import { containerSampler } from "../../../cell/src/cgroup-metrics.js";
 import { exposedPorts } from "./ports.js";
 
 /** Rolling samples per Sandbox so the dashboard can draw a sparkline. */
@@ -98,7 +99,13 @@ export function metricsServer(deps) {
   const container = backend === "docker" || backend === "hardened-docker";
   const guest = backend === "firecracker";
 
+  const sample = container && process.platform === "linux" && cell.container && cell.root
+    ? containerSampler(cell) : null;
+  let pending, latest;
+
   async function probe() {
+    const direct = await sample?.();
+    if (direct) return direct;
     await cell.ensureRunning();
     const r = await cell.exec([
       // Local and unknown backends share the host. Only measure the volume.
@@ -153,6 +160,38 @@ export function metricsServer(deps) {
     };
   }
 
+  async function snapshot() {
+    const p = await probe();
+    const ts = Date.now();
+    record(sandbox.id, {
+      ts,
+      cpuPercent: p.cpu?.percent ?? null,
+      cpuUsageUsec: p.cpu?.usageUsec ?? null,
+      sampleMs: p.cpu?.sampleMs ?? null,
+      memUsed: p.memory?.used ?? null,
+      memTotal: p.memory?.total ?? null,
+      disk: p.diskBytes,
+      procs: p.processes,
+    });
+    const value = {
+      ts,
+      ...(p.unavailable ? { unavailable: p.unavailable } : {}),
+      sandbox: { id: sandbox.id, slug: sandbox.slug, name: sandbox.name, state: sandbox.state },
+      cell: { backend: cell.backend ?? sandbox.cell_backend, root: undefined },
+      load: null, // A host load average is never a substitute for Cell CPU usage.
+      cpu: p.cpu,
+      memory: p.memory,
+      disk: { bytes: p.diskBytes, files: p.files },
+      processes: p.processes,
+      servers: kernel ? [...kernel.servers.keys()] : [],
+      tools: kernel ? kernel.listTools().length : null,
+      ports: Object.keys(exposedPorts(sandbox)).map(Number).sort((a, b) => a - b),
+      hostUptimeMs: Math.round(process.uptime() * 1000),
+    };
+    latest = { at: performance.now(), value };
+    return value;
+  }
+
   return {
     name: "metrics",
     tools: {
@@ -160,31 +199,11 @@ export function metricsServer(deps) {
         description: "Current resource usage for this Sandbox: CPU percent of quota, memory, disk, processes, and what is enabled.",
         inputSchema: { type: "object", properties: {} },
         async handler() {
-          const p = await probe();
-          const ts = Date.now();
-          record(sandbox.id, {
-            ts,
-            cpuPercent: p.cpu?.percent ?? null,
-            memUsed: p.memory?.used ?? null,
-            memTotal: p.memory?.total ?? null,
-            disk: p.diskBytes,
-            procs: p.processes,
-          });
-          return {
-            ts,
-            ...(p.unavailable ? { unavailable: p.unavailable } : {}),
-            sandbox: { id: sandbox.id, slug: sandbox.slug, name: sandbox.name, state: sandbox.state },
-            cell: { backend: cell.backend ?? sandbox.cell_backend, root: undefined },
-            load: null, // A host load average is never a substitute for Cell CPU usage.
-            cpu: p.cpu,
-            memory: p.memory,
-            disk: { bytes: p.diskBytes, files: p.files },
-            processes: p.processes,
-            servers: kernel ? [...kernel.servers.keys()] : [],
-            tools: kernel ? kernel.listTools().length : null,
-            ports: Object.keys(exposedPorts(sandbox)).map(Number).sort((a, b) => a - b),
-            hostUptimeMs: Math.round(process.uptime() * 1000),
-          };
+          // A widget and a menu bar may ask together. Keep one measurement
+          // and one history entry per interval for this desktop.
+          if (container && latest && performance.now() - latest.at < 500) return latest.value;
+          pending ??= snapshot().finally(() => { pending = null; });
+          return pending;
         },
       },
 

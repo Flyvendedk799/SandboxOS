@@ -11,6 +11,7 @@
 // everywhere else in the OS.
 
 import { h, fill, api, fmtBytes, slug } from "../core.js";
+import { watchMetrics, cpuText, memoryText } from "../live-metrics.js";
 import { call } from "./client.js";
 
 /** Run `fn` now and on an interval; returns a stopper. */
@@ -48,16 +49,22 @@ const load = {
   mount(host) {
     const body = h("div.w-bars", h("span.dim", { style: { fontSize: "11px" } }, "reading…"));
     fill(host, h("div.w-label", "System load"), body);
-    return loop(async () => {
-      let m;
-      try { m = await api.mcp("metrics", "snapshot", {}); }
-      catch { fill(body, h("span.dim", { style: { fontSize: "11px" } }, "metrics unavailable")); return; }
+    return watchMetrics((m) => {
+      if (!m) { fill(body, h("span.dim", { style: { fontSize: "11px" } }, "metrics unavailable")); return; }
       const cpu = m.cpu?.percent;
       const mem = m.memory;
       const rows = [];
-      rows.push(bar("CPU", cpu == null ? "—" : `${cpu}%`, cpu ?? 0));
+      const cpuRow = bar("CPU", cpuText(m.cpu), cpu ?? 0);
+      cpuRow.title = m.cpu?.sampleMs
+        ? `Share of ${m.cpu.cores} vCPU over ${m.cpu.sampleMs} ms`
+        : "Desktop CPU usage";
+      rows.push(cpuRow);
       if (mem?.total && mem.used != null) {
-        rows.push(bar("Memory", `${fmtBytes(mem.used)} / ${fmtBytes(mem.total)}`, (mem.used / mem.total) * 100));
+        const memoryRow = bar("Memory", `${memoryText(mem.used)} / ${fmtBytes(mem.total)}`, (mem.used / mem.total) * 100);
+        memoryRow.title = mem.file != null
+          ? `Total charged memory, including ${memoryText(mem.file)} of file cache`
+          : "Desktop memory usage";
+        rows.push(memoryRow);
       } else {
         rows.push(bar("Memory", "—", 0));
       }
@@ -65,7 +72,7 @@ const load = {
       rows.push(h("div.row", { style: { display: "flex", justifyContent: "space-between", fontSize: "11px", color: "var(--os-text-3)" } },
         h("span", `${m.processes ?? "—"} processes`), h("span", `${m.tools ?? "—"} tools`)));
       fill(body, ...rows);
-    }, 6000);
+    });
   },
 };
 

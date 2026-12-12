@@ -13,6 +13,7 @@ import {
   h, fill, icon, api, slug, fmtBytes, toastError, toast, dialog, confirmDialog, menu,
   dirname, basename, extname,
 } from "../core.js";
+import { watchMetrics, cpuText, memoryText } from "../live-metrics.js";
 import { call, os } from "./client.js";
 import { KEY_ACTIONS, prettyChord } from "./lib/keys.js";
 
@@ -709,29 +710,32 @@ const metrics = {
     const bars = (el, values, max) => fill(el, ...values.map((v) => h("i", { style: { height: `${Math.max(4, (v / max) * 100)}%` }, title: String(v) })));
     let alive = true;
 
+    const stopMetrics = watchMetrics((m) => {
+      if (!m) { fill(grid, h("div.dim", "Metrics unavailable")); return; }
+      // A reading nothing could take is said, not shown as a zero.
+      note.hidden = !m.unavailable;
+      if (m.unavailable) fill(note, icon("bell", 13), h("span", m.unavailable));
+      const mem = m.memory;
+      fill(grid,
+        stat("CPU", cpuText(m.cpu), m.cpu?.cores ? `${m.cpu.cores} vCPU` : null),
+        stat("Memory", mem?.used != null ? memoryText(mem.used) : "—", mem?.total ? `of ${fmtBytes(mem.total)}` : null),
+        stat("Processes", m.processes ?? "—", m.jobs != null ? `${m.jobs} supervised` : null),
+        stat("Tools", m.tools ?? "—", m.servers?.length ? `${m.servers.length} servers` : null));
+      foot.textContent = `${m.servers?.length ?? 0} servers · ports ${m.ports?.join(", ") || "none"} · ${m.disk?.files ?? "—"} files${m.disk?.bytes ? ` · ${fmtBytes(m.disk.bytes)}` : ""}`;
+    });
+
     async function tick() {
       if (!alive || document.hidden) return;
       try {
-        const [m, hist, audit, act] = await Promise.all([
-          api.mcp("metrics", "snapshot", {}),
+        const [hist, audit, act] = await Promise.all([
           api.tryMcp("metrics", "history", { limit: 24 }),
           api.tryMcp("metrics", "recent", { limit: 60 }),
           api.tryMcp("metrics", "activity", { windowMs: 3_600_000 }),
         ]);
-        // A reading nothing could take is said, not shown as a zero.
-        note.hidden = !m.unavailable;
-        if (m.unavailable) fill(note, icon("bell", 13), h("span", m.unavailable));
-        const mem = m.memory;
-        fill(grid,
-          stat("CPU", m.cpu ? `${m.cpu.percent}%` : "—", m.cpu?.cores ? `${m.cpu.cores} vCPU` : null),
-          stat("Memory", mem?.used != null ? fmtBytes(mem.used) : "—", mem?.total ? `of ${fmtBytes(mem.total)}` : null),
-          stat("Processes", m.processes ?? "—", m.jobs != null ? `${m.jobs} supervised` : null),
-          stat("Tools", m.tools ?? "—", m.servers?.length ? `${m.servers.length} servers` : null));
         const samples = hist?.samples ?? [];
         bars(sparkCpu, samples.map((s) => s.cpuPercent).filter(Number.isFinite), 100);
         const memory = samples.map((s) => s.memUsed).filter(Number.isFinite);
-        bars(sparkMem, memory, mem?.total ?? Math.max(1, ...memory));
-        foot.textContent = `${m.servers?.length ?? 0} servers · ports ${m.ports?.join(", ") || "none"} · ${m.disk?.files ?? "—"} files${m.disk?.bytes ? ` · ${fmtBytes(m.disk.bytes)}` : ""}`;
+        bars(sparkMem, memory, samples.at(-1)?.memTotal ?? Math.max(1, ...memory));
         // Busiest and slowest, from the same audit rollup the explorer reads.
         const byTool = act?.byTool ?? [];
         fill(busiest, ...(byTool.length
@@ -766,13 +770,13 @@ const metrics = {
           h("span.dim", { style: { marginLeft: "auto" } }, e.ts ? new Date(e.ts).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }) : "")))
           : [h("span.dim", { style: { fontSize: "10px" } }, "nothing yet")]));
       } catch (e) {
-        fill(grid, h("div.dim", { style: { padding: "10px", fontSize: "11px" } }, e.message));
+        fill(recent, h("div.dim", { style: { padding: "10px", fontSize: "11px" } }, e.message));
       }
     }
     tick();
     const id = setInterval(tick, 5000);
     void win; void ctx;
-    return () => { alive = false; clearInterval(id); };
+    return () => { alive = false; stopMetrics(); clearInterval(id); };
   },
 };
 

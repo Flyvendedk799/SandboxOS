@@ -7,6 +7,7 @@
 // are ordinary `desktop.*` calls, and an agent can do every one of them.
 
 import { h, fill, icon, api, slug, menu, toast, toastError } from "../core.js";
+import { watchMetrics, cpuText } from "../live-metrics.js";
 import { KEY_ACTIONS, matchesChord, prettyChord } from "./lib/keys.js";
 import { os, call, tint } from "./client.js";
 import { createDesktop } from "./wm.js";
@@ -122,15 +123,11 @@ export function createScreen({ ctx = {} } = {}) {
       paint();
     }).catch(() => {});
   }
-  async function readLoad() {
-    if (!os.doc?.shell?.menubar?.showStatus) return;
-    const m = await api.tryMcp("metrics", "snapshot", {});
-    const cpu = m?.cpu?.percent;
-    loadEl.hidden = cpu == null;
-    if (cpu != null) loadEl.querySelector(".pct").textContent = `${cpu}%`;
+  let stopMetrics;
+  function showLoad(m) {
+    loadEl.hidden = !m;
+    loadEl.querySelector(".pct").textContent = cpuText(m?.cpu);
   }
-  readLoad();
-  setInterval(readLoad, 30_000);
   function paintLink() {
     linkEl.classList.toggle("on", !!os.connected);
     linkEl.classList.toggle("warn", !os.connected);
@@ -139,6 +136,8 @@ export function createScreen({ ctx = {} } = {}) {
 
   function renderMenubar() {
     const d = os.doc;
+    if (d.shell.menubar.showStatus) stopMetrics ??= watchMetrics(showLoad);
+    else { stopMetrics?.(); stopMetrics = null; }
     const unread = d.notifications.filter((n) => !n.read).length;
     // Do-not-disturb is visible, because a machine that has quietly stopped
     // telling you things should say so rather than look calm (goal.md T3.3).
@@ -610,6 +609,6 @@ export function createScreen({ ctx = {} } = {}) {
     viewport: () => wm.viewport(),
     focused: () => wm.focused(),
     spotlight: () => showOverlay("spotlight", spotlight),
-    destroy() { document.removeEventListener("keydown", onKey); wm.destroy(); },
+    destroy() { stopMetrics?.(); document.removeEventListener("keydown", onKey); wm.destroy(); },
   };
 }

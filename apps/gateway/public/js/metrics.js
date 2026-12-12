@@ -9,6 +9,7 @@ import {
   $, $$, h, fill, api, bus, state, slug, fmtBytes, fmtAgo, fmtTime,
   emptyState, toastError, toast, dialog, debounce,
 } from "./core.js";
+import { watchMetrics, cpuText, memoryText } from "./live-metrics.js";
 
 const WINDOWS = [
   { label: "15m", ms: 15 * 60_000 },
@@ -181,33 +182,48 @@ export function initMetrics() {
     } catch (e) { toastError("Could not verify the chain", e); }
   }
 
-  async function refresh() {
-    if (view === "audit") return loadAudit();
-    return refreshOverview();
-  }
-
-  async function refreshOverview() {
-    try {
-      const [snap, hist, act] = await Promise.all([
-        api.mcp("metrics", "snapshot", {}),
-        api.tryMcp("metrics", "history", { limit: 60 }),
-        api.tryMcp("metrics", "activity", { windowMs }),
-      ]);
-      lastAt = Date.now();
-      render(snap, hist?.samples ?? [], act);
-    } catch (e) {
-      fill(body, emptyState("!", "Metrics unavailable",
-        `${e.message}. Enable the metrics server for this Sandbox from Settings.`));
+  let stopMetrics, current, activity;
+  let samples = [];
+  function update(snapshot, full = false) {
+    current = snapshot;
+    if (!snapshot) {
+      fill(body, emptyState("!", "Metrics unavailable", "Check the connection and the metrics server in Settings."));
+      return;
     }
+    lastAt = Date.now();
+    const { ts, cpu, memory, disk, processes } = snapshot;
+    if (samples.at(-1)?.ts !== ts) {
+      samples = [...samples.slice(-59), { ts, cpuPercent: cpu?.percent, memUsed: memory?.used, disk: disk?.bytes, procs: processes }];
+    }
+    const grid = body.querySelector(".stat-grid");
+    if (grid && !full) grid.replaceWith(statCards(snapshot, samples));
+    else render(snapshot, samples, activity);
   }
 
-  function render(s, samples, act) {
+  async function refresh() {
+    if (view === "audit") {
+      stopMetrics?.();
+      stopMetrics = null;
+      return loadAudit();
+    }
+    stopMetrics ??= watchMetrics(update);
+    const [hist, act] = await Promise.all([
+      api.tryMcp("metrics", "history", { limit: 60 }),
+      api.tryMcp("metrics", "activity", { windowMs }),
+    ]);
+    if (!stopMetrics) return;
+    samples = hist?.samples ?? samples;
+    activity = act;
+    if (current) update(current, true);
+  }
+
+  function statCards(s, samples) {
     const mem = s.memory;
 
-    const cards = h("div.stat-grid", null,
-      stat("CPU", s.cpu ? `${s.cpu.percent}%` : "—", s.cpu?.cores ? `${s.cpu.cores} vCPU` : "",
+    return h("div.stat-grid", null,
+      stat("CPU", cpuText(s.cpu), s.cpu?.cores ? `${s.cpu.cores} vCPU` : "",
         s.cpu ? sparkline(samples.map((x) => x.cpuPercent)) : null),
-      stat("Memory used", mem?.used != null ? fmtBytes(mem.used) : "—",
+      stat("Memory used", mem?.used != null ? memoryText(mem.used) : "—",
         mem?.total ? `of ${fmtBytes(mem.total)}` : "",
         mem?.used != null ? sparkline(samples.map((x) => x.memUsed), { color: "var(--info)" }) : null),
       stat("Disk", s.disk?.bytes != null ? fmtBytes(s.disk.bytes) : "—",
@@ -216,7 +232,10 @@ export function initMetrics() {
       stat("Processes", s.processes ?? "—", "",
         sparkline(samples.map((x) => x.procs), { color: "var(--ok)" })),
     );
+  }
 
+  function render(s, samples, act) {
+    const cards = statCards(s, samples);
     const composition = h("div.card", { style: { marginTop: "var(--s-4)" } },
       h("h3", { style: { fontSize: "var(--fs-md)", marginBottom: "var(--s-3)" } }, "Composition"),
       h("div.row", { style: { flexWrap: "wrap", marginBottom: "var(--s-3)" } },
@@ -275,7 +294,14 @@ export function initMetrics() {
     clearInterval(timer);
     timer = setInterval(() => { refresh(); }, 15_000);
   });
-  bus.on("workspace", (e) => { if (e.detail !== "metrics") clearInterval(timer); });
+  bus.on("workspace", (e) => {
+    if (e.detail !== "metrics") {
+      clearInterval(timer);
+      stopMetrics?.();
+      stopMetrics = null;
+      current = null;
+    }
+  });
   setInterval(tickAge, 1000);
 
   return { refresh };
