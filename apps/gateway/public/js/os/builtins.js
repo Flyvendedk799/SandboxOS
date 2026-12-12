@@ -22,8 +22,6 @@ const NOTIFY_SOURCES = [["agents", "agents"], ["procs", "processes"], ["apps", "
 import { projectControls } from "./project-run.js";
 import { droppedPaths } from "./folder-upload.js";
 import { mountTerminal } from "./terminal.js";
-import { OPS_APPS } from "./ops.js";
-import { HELP_APP } from "./help.js";
 
 const IMAGE = new Set([".png", ".jpg", ".jpeg", ".gif", ".webp", ".svg", ".avif", ".ico"]);
 const fileUrl = (p, download) => `/${slug}/file?path=${encodeURIComponent(p)}${download ? "&download=1" : ""}`;
@@ -1730,14 +1728,30 @@ const settings = {
   },
 };
 
+// Keep the manual and machine tools off the startup path. A window may
+// disappear while its module is loading, before it starts any polling.
+function deferredApp(load) {
+  return {
+    mount(host, win, ctx) {
+      let closed = false, stop;
+      fill(host, h("div.dim", { style: { padding: "14px" } }, "Opening…"));
+      load().then((apps) => {
+        if (closed) return;
+        const current = os.doc.windows.find(w => w.id === win.id);
+        if (current?.app === win.app) stop = apps[win.app].mount(host, current, ctx);
+      }).catch((error) => {
+        if (!closed) fill(host, h("div.dim", error.message));
+      });
+      return () => { closed = true; stop?.(); };
+    },
+  };
+}
+
+const ops = deferredApp(() => import("./ops.js").then(m => m.OPS_APPS));
 export const APPS = {
   files, terminal, console: consoleApp, notes, metrics, media, browser, settings,
-  // The machine's own work — processes, ports, agents, secrets, sync, access, the
-  // audit log — lives in ops.js, so this file stays about the desk and that one
-  // stays about the machine.
-  ...OPS_APPS,
-  // The manual, read from the files this build ships (goal.md T5.2).
-  ...HELP_APP,
+  jobs: ops, ports: ops, agents: ops, secrets: ops, sync: ops, access: ops, audit: ops,
+  help: deferredApp(() => import("./help.js").then(m => m.HELP_APP)),
 };
 
 /** Mount a built-in app into a window body. Returns a stopper, or null when the

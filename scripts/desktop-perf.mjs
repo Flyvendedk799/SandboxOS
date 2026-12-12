@@ -49,6 +49,8 @@ try {
     return { readyMs: Math.round(performance.now()), scripts: scripts.length,
       jsBytes: scripts.reduce((sum, e) => sum + e.decodedBodySize, 0) };
   });
+  assert.equal(await page.evaluate(() => performance.getEntriesByType("resource")
+    .some(e => new URL(e.name).pathname.endsWith("/os/help.js"))), false, "manual loads on demand");
   await page.waitForTimeout(1000);
   const before = await counters();
   const result = await page.evaluate(async () => {
@@ -110,6 +112,34 @@ try {
   const snapped = doc.windows.find(w => w.id === result.id);
   assert.equal(snapped.x, doc.wm.gap);
   assert.equal(snapped.w, Math.floor((desktop.width - 3 * doc.wm.gap) / 2));
+  // Verify startup ordering independently of machine speed. Even when the
+  // shell is blocked, the snapshot must be able to finish downloading.
+  const gate = Promise.withResolvers();
+  await page.route(/\/js\/os\/shell\.js(?:\?|$)/, async route => {
+    await gate.promise;
+    await route.continue();
+  });
+  const snapshot = page.waitForResponse(origin + "/os/doc");
+  try {
+    await page.reload({ waitUntil: "commit" });
+    assert.ok((await snapshot).ok());
+    assert.equal(await page.locator(".os-window").count(), 0);
+  } finally {
+    gate.resolve();
+  }
+  await page.waitForSelector(".os-window");
+  await call("desktop", "open", { app: "help" });
+  await page.waitForSelector(".help-list .row-line");
+  await call("desktop", "open", { app: "audit" });
+  await page.waitForSelector(".ops-list.wide .row-line");
+  await page.setViewportSize({ width: 390, height: 800 });
+  await call("desktop", "workspaceAdd", { name: "Mobile check", switchTo: false });
+  const dot = await page.waitForSelector('.os-ws-dots button[title="Mobile check"]');
+  await dot.click();
+  await page.waitForSelector('.os-ws-dots button.on[title="Mobile check"]');
+  assert.ok(await dot.evaluate(el => el.isConnected && el.classList.contains("on")),
+    "switching workspaces should retain the tapped button");
+  assert.equal(await page.locator(".os-window:visible").count(), 0);
   assert.deepEqual(errors, []);
 } finally {
   await browser.close();

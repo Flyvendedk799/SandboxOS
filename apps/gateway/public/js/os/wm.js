@@ -80,10 +80,9 @@ export function createDesktop({ root, ctx = {} }) {
   /** The workspace's tiling tree, pruned to the windows actually on screen, as
    *  pixel boxes. Same tree, same arithmetic as the server — a second viewport
    *  gets different pixels from the same document, which is the whole point. */
-  function tileBoxes(list, layout) {
+  function tileBoxes(list, rect, layout) {
     const d = doc();
     const gap = d.wm.gap ?? 12;
-    const rect = viewport();
     const ws = d.workspaces.find((w) => w.n === d.activeWorkspace);
     const tree = pruneTree(layout ?? ws?.layout, list.map((w) => w.id));
     const boxes = treeBoxes(tree, { x: 0, y: 0, w: rect.w, h: rect.h }, gap);
@@ -99,32 +98,52 @@ export function createDesktop({ root, ctx = {} }) {
   root.append(sashLayer);
   let sashGesture = null;
 
+  // Keep the focused separator and its listeners when only the geometry changes.
+  // Replace the split data so a drag still has its original starting ratio.
+  let handles = [];
   function paintSashes(sashes) {
-    if (!sashes?.length) { sashLayer.replaceChildren(); return; }
-    sashLayer.replaceChildren(...sashes.map((s) => {
-      const el = h("div.os-sash", {
-        class: s.dir,
-        tabindex: "0",
-        role: "separator",
-        "aria-orientation": s.dir === "row" ? "vertical" : "horizontal",
-        "aria-valuenow": String(Math.round((s.ratio ?? 0.5) * 100)),
-        "aria-label": "Resize the split",
-      });
-      Object.assign(el.style, { left: `${s.x}px`, top: `${s.y}px`, width: `${s.w}px`, height: `${s.h}px` });
-      el.addEventListener("pointerdown", (e) => startSash(e, s));
-      // The same commit as a drag, from the keyboard: one `tile` per keypress,
-      // which is one intention and one audit row.
-      el.addEventListener("keydown", (e) => {
-        const forward = s.dir === "row" ? "ArrowRight" : "ArrowDown";
-        const back = s.dir === "row" ? "ArrowLeft" : "ArrowUp";
-        if (e.key !== forward && e.key !== back) return;
-        e.preventDefault();
-        const by = (e.shiftKey ? 0.1 : 0.02) * (e.key === forward ? 1 : -1);
-        const ratio = Math.min(0.9, Math.max(0.1, Math.round(((s.ratio ?? 0.5) + by) * 1000) / 1000));
-        call("tile", { id: s.a, with: s.b, ratio }).catch((err) => { if (err?.code !== "stale_rev") toastError("Could not resize the split", err); });
-      });
-      return el;
-    }));
+    const rebuild = handles.length !== sashes.length || sashes.some((s, i) => {
+      const prev = handles[i].split;
+      return prev.a !== s.a || prev.b !== s.b || prev.dir !== s.dir;
+    });
+    if (rebuild) {
+      handles = sashes.map(buildSash);
+      sashLayer.replaceChildren(...handles.map(h => h.el));
+    }
+    sashes.forEach((s, i) => {
+      const handle = handles[i];
+      const { el, split } = handle;
+      if (rebuild || split.ratio !== s.ratio) el.setAttribute("aria-valuenow", String(Math.round((s.ratio ?? 0.5) * 100)));
+      if (rebuild || split.x !== s.x || split.y !== s.y || split.w !== s.w || split.h !== s.h) {
+        Object.assign(el.style, { left: `${s.x}px`, top: `${s.y}px`, width: `${s.w}px`, height: `${s.h}px` });
+      }
+      handle.split = s;
+    });
+  }
+
+  function buildSash(s) {
+    const el = h("div.os-sash", {
+      class: s.dir,
+      tabindex: "0",
+      role: "separator",
+      "aria-orientation": s.dir === "row" ? "vertical" : "horizontal",
+      "aria-label": "Resize the split",
+    });
+    const handle = { el, split: s };
+    el.addEventListener("pointerdown", (e) => startSash(e, handle.split));
+    // The same commit as a drag, from the keyboard: one `tile` per keypress,
+    // which is one intention and one audit row.
+    el.addEventListener("keydown", (e) => {
+      const s = handle.split;
+      const forward = s.dir === "row" ? "ArrowRight" : "ArrowDown";
+      const back = s.dir === "row" ? "ArrowLeft" : "ArrowUp";
+      if (e.key !== forward && e.key !== back) return;
+      e.preventDefault();
+      const by = (e.shiftKey ? 0.1 : 0.02) * (e.key === forward ? 1 : -1);
+      const ratio = Math.min(0.9, Math.max(0.1, Math.round(((s.ratio ?? 0.5) + by) * 1000) / 1000));
+      call("tile", { id: s.a, with: s.b, ratio }).catch((err) => { if (err?.code !== "stale_rev") toastError("Could not resize the split", err); });
+    });
+    return handle;
   }
 
   function startSash(e, s) {
@@ -133,10 +152,10 @@ export function createDesktop({ root, ctx = {} }) {
     e.preventDefault();
     e.stopPropagation();
     sashGesture = { s, sx: e.clientX, sy: e.clientY, ratio: s.ratio, rev: doc().rev };
+    const rect = viewport();
     root.classList.add("sashing");
-    const handle = e.currentTarget;
     const onMove = (ev) => {
-      if (!sashGesture) return;
+      if (!sashGesture || sashGesture.rev !== doc().rev) return;
       const delta = (s.dir === "row" ? ev.clientX - sashGesture.sx : ev.clientY - sashGesture.sy) / k;
       const ratio = Math.min(0.9, Math.max(0.1, s.ratio + delta / Math.max(1, s.span)));
       sashGesture.ratio = ratio;
@@ -146,12 +165,9 @@ export function createDesktop({ root, ctx = {} }) {
       const ws = d.workspaces.find((w) => w.n === d.activeWorkspace);
       if (!ws?.layout) return;
       const tree = setRatioBetween(ws.layout, s.a, s.b, ratio);
-      const tiles = tileBoxes(d.windows.filter((w) => w.ws === d.activeWorkspace && !w.min && !w.max), tree);
-      const split = tiles.sashes.find((x) => x.a === s.a && x.b === s.b);
-      if (split) {
-        handle.style.left = `${split.x}px`;
-        handle.style.top = `${split.y}px`;
-      }
+      const tiles = tileBoxes(d.windows.filter((w) => w.ws === d.activeWorkspace && !w.min && !w.max), rect, tree);
+      // Nested separators move with the previewed windows too.
+      paintSashes(tiles.sashes);
       for (const [id, box] of tiles.boxes) {
         const entry = wins.get(id);
         if (entry) Object.assign(entry.el.style, { left: `${box.left}px`, top: `${box.top}px`, width: `${box.width}px`, height: `${box.height}px` });
@@ -205,9 +221,16 @@ export function createDesktop({ root, ctx = {} }) {
     for (const [, entry] of widgets) entry.frame?.contentWindow?.postMessage({ __sbx: 1, id: "event", type: "event", event: "visibility", detail: { visible: shelfOpen } }, "*");
   }
 
+  let dotsKey;
   function paintDots(d) {
     if (d.workspaces.length < 2) { dots.hidden = true; return; }
     dots.hidden = false;
+    const key = JSON.stringify(d.workspaces.map(({ n, name }) => [n, name]));
+    if (dotsKey === key) {
+      d.workspaces.forEach((w, i) => dots.children[i].classList.toggle("on", w.n === d.activeWorkspace));
+      return;
+    }
+    dotsKey = key;
     dots.replaceChildren(...d.workspaces.map((w) => h("button", {
       class: w.n === d.activeWorkspace ? "on" : "",
       title: w.name, "aria-label": `Workspace ${w.n}: ${w.name}`,
@@ -259,12 +282,14 @@ export function createDesktop({ root, ctx = {} }) {
     // On a phone, "floating windows" is the wrong answer to a real question. The
     // document does not change — the same desktop, the same revision — but only
     // the front window is shown, full-bleed, and the dock becomes the switcher.
-    if (rect.w < COMPACT_WIDTH) {
+    const compact = rect.w < COMPACT_WIDTH;
+    const hidden = w.min || w.ws !== doc().activeWorkspace || (compact && w.id !== front);
+    if (el.hidden !== hidden) el.hidden = hidden;
+    if (compact) {
       Object.assign(el.style, { left: "0px", top: "0px", width: `${rect.w}px`, height: `${rect.h}px` });
       // Only the front window is shown, so its document z is moot here — and
       // the phone chrome (dots, shelf) must sit above it.
       el.style.zIndex = "2";
-      el.hidden = w.min || w.ws !== doc().activeWorkspace || w.id !== front;
       return;
     }
     if (w.max) {
@@ -276,7 +301,6 @@ export function createDesktop({ root, ctx = {} }) {
       Object.assign(el.style, { left: `${w.x}px`, top: `${w.y}px`, width: `${w.w}px`, height: `${w.h}px` });
     }
     el.style.zIndex = String(w.z);
-    el.hidden = w.min || w.ws !== doc().activeWorkspace;
   }
 
   /** Which snap region a pointer at (x,y) inside the desktop is asking for. */
@@ -516,7 +540,7 @@ export function createDesktop({ root, ctx = {} }) {
     el.addEventListener("pointerdown", (e) => raise(win.id, e.shiftKey), true);
 
     root.append(el);
-    return { el, body, title, bar, frame, stop, app: win.app };
+    return { el, body, title, bar, grip, frame, stop, app: win.app };
   }
 
   function closeWindow(id) {
@@ -782,11 +806,11 @@ export function createDesktop({ root, ctx = {} }) {
     const openHere = d.windows.filter((w) => w.ws === d.activeWorkspace && !w.min);
     const compact = rect.w < COMPACT_WIDTH;
     root.classList.toggle("compact", compact);
-    dots.hidden = !compact;
     if (compact) paintDots(d);
+    else dots.hidden = true;
     shelf.hidden = !compact || !d.widgets.some((g) => g.ws === d.activeWorkspace);
     if (!compact && shelfOpen) toggleShelf(false);
-    const tiled = !compact && d.wm.mode === "tiling" ? tileBoxes(openHere.filter((w) => !w.max)) : null;
+    const tiled = !compact && d.wm.mode === "tiling" ? tileBoxes(openHere.filter((w) => !w.max), rect) : null;
     const tiles = tiled?.boxes ?? null;
     if (!sashGesture) paintSashes(tiled?.sashes ?? []);
     sashLayer.hidden = !tiled;
@@ -804,7 +828,7 @@ export function createDesktop({ root, ctx = {} }) {
       entry.el.classList.toggle("selected", design() && (os.sel.id === w.id || os.sel.ids?.includes(w.id)));
       entry.el.classList.toggle("front", w.id === front);
       entry.el.classList.toggle("draggable", !compact && d.wm.mode === "floating" && !w.max);
-      entry.el.querySelector(".os-resize").hidden = compact || d.wm.mode === "tiling" || w.max;
+      entry.grip.hidden = compact || d.wm.mode === "tiling" || w.max;
       if (gesture?.el !== entry.el) placeWindow(entry.el, w, tiles, front, rect);
     }
 

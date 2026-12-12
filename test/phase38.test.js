@@ -136,8 +136,7 @@ test("the Manual is a built-in app that needs nothing", () => {
   assert.ok(app, "it is in the catalog");
   assert.deepEqual(app.needs, [], "a machine you cannot read about is worse than one you cannot use");
   const builtins = read("../apps/gateway/public/js/os/builtins.js");
-  assert.match(builtins, /import \{ HELP_APP \} from "\.\/help\.js";/);
-  assert.match(builtins, /\.\.\.HELP_APP,/);
+  assert.match(builtins, /help: deferredApp.*import\("\.\/help\.js"\).*HELP_APP/);
 });
 
 test("Try it hands you to Spotlight rather than running it for you", () => {

@@ -6,7 +6,6 @@
 import { $, h, fill, api, slug, toast, toastError } from "../core.js";
 import { mountSprite } from "./sprite.js";
 import { os, loadOs, connect, onOs, call, select } from "./client.js";
-import { createScreen } from "./shell.js";
 import { startBroker } from "./frames.js";
 import { firstRun, needsFirstRun } from "./first-run.js";
 
@@ -39,26 +38,27 @@ function mountSpecial(appId, host) {
   return () => { closed = true; stop?.(); };
 }
 
-const screen = createScreen({
-  ctx: {
-    mountSpecial,
-    openStudio: (opts) => {
-      // The Studio reads this hash on boot and opens Code on that app, so
-      // "open its source" lands on the file rather than on the front page.
-      location.href = opts?.code ? `/${slug}/studio#code=app:${encodeURIComponent(opts.code)}` : `/${slug}/studio`;
-    },
-    onSelect: (id, kind) => select(id, kind),
-  },
-});
-root.append(screen.el);
-
 startBroker({
   notify: ({ title, body, kind, app }) => call("notify", { title, body, kind, app }).catch(() => {}),
 });
 
 (async () => {
   try {
-    await loadOs();
+    // Fetch the snapshot while the browser resolves the shell's app modules.
+    // Wait for both before subscribing or mounting any windows.
+    const [, { createScreen }] = await Promise.all([loadOs(), import("./shell.js")]);
+    const screen = createScreen({
+      ctx: {
+        mountSpecial,
+        openStudio: (opts) => {
+          // The Studio reads this hash on boot and opens Code on that app, so
+          // "open its source" lands on the file rather than on the front page.
+          location.href = opts?.code ? `/${slug}/studio#code=app:${encodeURIComponent(opts.code)}` : `/${slug}/studio`;
+        },
+        onSelect: (id, kind) => select(id, kind),
+      },
+    });
+    root.append(screen.el);
     connect();
 
     // A machine nobody has set up yet gets one screen first: the single idea,

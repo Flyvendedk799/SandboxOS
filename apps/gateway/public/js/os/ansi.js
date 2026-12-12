@@ -28,11 +28,11 @@ const BG_CLASS = {
 
 /** One styled screen. `write()` accepts raw terminal bytes as a string. */
 export function createScreen(host, { cols = 80, rows = 24 } = {}) {
-  const newLine = () => ({ chars: [], cls: [], node: null });
+  const newLine = () => ({ chars: [], cls: [], node: null, dirty: true });
 
   /** A buffer: lines, the index of the screen's first row, and the cursor. */
   function newBuffer(keepScrollback) {
-    const b = { lines: [], top: 0, row: 0, col: 0, scrollback: keepScrollback, savedRow: 0, savedCol: 0, scrollTop: 0, scrollBottom: rows - 1 };
+    const b = { lines: [], paintFrom: 0, top: 0, row: 0, col: 0, scrollback: keepScrollback, savedRow: 0, savedCol: 0, scrollTop: 0, scrollBottom: rows - 1 };
     for (let i = 0; i < rows; i += 1) b.lines.push(newLine());
     return b;
   }
@@ -43,13 +43,12 @@ export function createScreen(host, { cols = 80, rows = 24 } = {}) {
 
   let style = null;          // the class string in force
   let pending = "";          // a partial escape sequence split across frames
-  let dirty = new Set();
   let frame = null;
   let autowrap = true;
   let cursorVisible = true;
   let wrapPending = false;   // the cursor sits past the last column, waiting for the next char
   const line = (r) => buf.lines[buf.top + r];
-  const markDirty = (r) => dirty.add(buf.top + r);
+  const markDirty = (r) => { line(r).dirty = true; };
   /** Lines changed position: forget their nodes so paint re-inserts them in order. */
   function reflow() {
     for (let r = 0; r < rows; r += 1) { const l = line(r); l.node?.remove(); l.node = null; markDirty(r); }
@@ -83,9 +82,8 @@ export function createScreen(host, { cols = 80, rows = 24 } = {}) {
           for (let k = 0; k < drop; k += 1) buf.lines[k].node?.remove();
           buf.lines.splice(0, drop);
           buf.top -= drop;
-          dirty = new Set([...dirty].map((r) => r - drop).filter((r) => r >= 0));
+          buf.paintFrom = Math.max(0, buf.paintFrom - drop);
         }
-        for (let r = 0; r < rows; r += 1) markDirty(r);
       } else {
         // Inside a region (or the alt buffer): lines shift, nothing is kept.
         const removed = buf.lines.splice(buf.top + buf.scrollTop, 1)[0];
@@ -127,7 +125,7 @@ export function createScreen(host, { cols = 80, rows = 24 } = {}) {
       for (let r = 0; r < rows; r += 1) { const l = line(r); l.chars.length = 0; l.cls.length = 0; markDirty(r); }
       if (mode === 3 && buf.scrollback) {
         for (let k = 0; k < buf.top; k += 1) buf.lines[k].node?.remove();
-        buf.lines.splice(0, buf.top); buf.top = 0;
+        buf.lines.splice(0, buf.top); buf.top = buf.paintFrom = 0;
       }
       return;
     }
@@ -208,16 +206,12 @@ export function createScreen(host, { cols = 80, rows = 24 } = {}) {
       alt.scrollBottom = rows - 1;
       for (const l of main.lines) l.node?.remove();
       buf = alt;
-      host.replaceChildren();
-      dirty = new Set();
-      for (let r = 0; r < rows; r += 1) markDirty(r);
     } else if (!on && buf === alt) {
       for (const l of alt.lines) l.node?.remove();
       alt = null;
       buf = main;
-      host.replaceChildren();
+      main.paintFrom = 0;
       for (const l of main.lines) l.node = null;
-      dirty = new Set(main.lines.map((_, i) => i));
     }
   }
 
@@ -226,7 +220,7 @@ export function createScreen(host, { cols = 80, rows = 24 } = {}) {
       const n = Number(p.replace("?", ""));
       const priv = p.startsWith("?");
       if (!priv) continue;
-      if (n === 1049) { if (on) { main.savedRow = buf.row; main.savedCol = buf.col; switchAlt(true); eraseInDisplay(2); setCursor(0, 0); } else { switchAlt(false); buf.row = main.savedRow; buf.col = main.savedCol; } }
+      if (n === 1049) { if (on) { main.savedRow = buf.row; main.savedCol = buf.col; switchAlt(true); eraseInDisplay(2); setCursor(0, 0); } else { switchAlt(false); setCursor(main.savedRow, main.savedCol); } }
       else if (n === 47 || n === 1047) switchAlt(on);
       else if (n === 25) cursorVisible = on;
       else if (n === 7) autowrap = on;
@@ -334,21 +328,29 @@ export function createScreen(host, { cols = 80, rows = 24 } = {}) {
 
   function paint() {
     const atBottom = host.scrollHeight - host.scrollTop - host.clientHeight < 40;
-    const visibleFrom = buf.scrollback ? 0 : buf.top;
-    // Lines are painted in order; an absent node is created and inserted at its
-    // index so scroll-region edits (which reorder lines) stay correct.
-    for (const idx of [...dirty].sort((a, b) => a - b)) {
-      const l = buf.lines[idx];
-      if (!l || idx < visibleFrom) continue;
+    // Dirtiness follows the line when scrollback shifts. Walk backwards so
+    // inserting a burst of new lines never needs a search for the next node.
+    const cursor = line(buf.row);
+    if (lastCursorLine) lastCursorLine.dirty = true;
+    cursor.dirty = true;
+    lastCursorLine = cursor;
+    let before = null;
+    // Only rows that were on screen at the last paint (or added since)
+    // can change. Include rows that scrolled off during this frame.
+    for (let i = buf.lines.length - 1; i >= buf.paintFrom; i -= 1) {
+      const l = buf.lines[i];
       if (!l.node) {
         l.node = document.createElement("div");
         l.node.className = "t-line";
-        const before = buf.lines.slice(idx + 1).find((x) => x.node)?.node ?? null;
         host.insertBefore(l.node, before);
+        l.dirty = true;
       }
-      renderLine(l, idx === buf.top + buf.row ? buf.col : -1);
+      before = l.node;
+      if (!l.dirty) continue;
+      renderLine(l, l === cursor ? buf.col : -1);
+      l.dirty = false;
     }
-    dirty.clear();
+    buf.paintFrom = buf.top;
     if (atBottom || buf === alt) host.scrollTop = host.scrollHeight;
   }
 
@@ -376,7 +378,6 @@ export function createScreen(host, { cols = 80, rows = 24 } = {}) {
       runStart = i;
     }
     if (!l.node.childNodes.length) l.node.append(document.createTextNode(cursorCol >= 0 && cursorVisible ? " " : ""));
-    if (cursorCol >= 0) { if (lastCursorLine && lastCursorLine !== l) dirty.add(buf.lines.indexOf(lastCursorLine)); lastCursorLine = l; }
   }
 
   /** Resize the grid. Lines are kept; the alternate buffer is re-fitted. */
@@ -403,7 +404,7 @@ export function createScreen(host, { cols = 80, rows = 24 } = {}) {
 
   return {
     write,
-    clear() { switchAlt(false); eraseInDisplay(3); setCursor(0, 0); host.replaceChildren(); for (const l of main.lines) l.node = null; dirty = new Set(main.lines.map((_, i) => i)); schedule(); },
+    clear() { switchAlt(false); eraseInDisplay(3); setCursor(0, 0); schedule(); },
     resize,
     get alt() { return buf === alt; },
     get size() { return { cols, rows }; },
