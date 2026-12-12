@@ -312,7 +312,7 @@ export function starterWidget({ name = "New Widget" } = {}) {
     "    async function tick() {",
     "      try {",
     "        const m = await sbx.mcp('metrics', 'snapshot', {});",
-    "        v.textContent = Math.round((m.cpu?.load1 ?? 0) * 100) / 100;",
+    "        v.textContent = m.cpu ? m.cpu.percent + '%' : '—';",
     "      } catch { v.textContent = '—'; }",
     "    }",
     "    tick(); setInterval(tick, 5000); sbx.ready();",

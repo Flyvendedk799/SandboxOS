@@ -14,7 +14,7 @@ import { auditRollup, recentAudit } from "../../../control-db/src/registry.js";
 import { exposedPorts } from "./ports.js";
 
 /** Rolling samples per Sandbox so the dashboard can draw a sparkline. */
-const _history = new Map(); // sandboxId -> [{ ts, cpu, memUsed, memTotal, disk, procs }]
+const _history = new Map(); // sandboxId -> [{ ts, cpuPercent, memUsed, memTotal, disk, procs }]
 const MAX_SAMPLES = 120;
 
 function record(sandboxId, sample) {
@@ -41,23 +41,72 @@ function parseMeminfo(text) {
   return { total, available, used: available == null ? null : total - available };
 }
 
+// Docker and Podman expose the host's /proc load and memory. Only read
+// counters at the root of a private cgroup v2 namespace with real limits.
+// Use shell builtins to keep the sampling process out of the process count.
+const containerProbe = `
+  cg=/sys/fs/cgroup
+  if read -r group < /proc/self/cgroup && [ "$group" = "0::/" ] && [ -r "$cg/cpu.max" ]; then
+    echo '<<quota'
+    cat "$cg/cpu.max"
+    echo '<<limit'
+    cat "$cg/memory.max"
+    echo '<<mem'
+    cat "$cg/memory.current"
+    echo '<<procs'
+    n=0
+    while read -r pid; do
+      if [ "$pid" != "$$" ] && [ "$pid" != 0 ]; then n=$((n+1)); fi
+    done < "$cg/cgroup.procs" && echo "$n"
+    sample() {
+      read -r seconds rest < /proc/uptime || return
+      while read -r key value; do
+        if [ "$key" = usage_usec ]; then echo "$seconds $value"; break; fi
+      done < "$cg/cpu.stat"
+    }
+    echo '<<cpu'
+    sample
+    sleep 0.25 && sample
+  fi
+`.trim();
+
+// A microVM has its own kernel. Its /proc counters cover only the guest.
+const guestProbe = [
+  "echo '<<mem'", "head -5 /proc/meminfo",
+  "echo '<<procs'", "ls -d /proc/[0-9]* | wc -l",
+  "echo '<<cpu'", "head -1 /proc/stat", "sleep 0.25 && head -1 /proc/stat",
+].join("; ");
+
+function cpuPercent(before, after) {
+  if (!before || !after) return null;
+  const elapsed = after.total - before.total;
+  const busy = after.busy - before.busy;
+  if (!(elapsed > 0 && busy >= 0)) return null;
+  return Math.min(100, Math.round(1000 * busy / elapsed) / 10);
+}
+
+function guestSample(line) {
+  if (!line?.startsWith("cpu ")) return null;
+  const ticks = line.trim().split(/\s+/).slice(1, 9).map(Number);
+  const total = ticks.reduce((sum, n) => sum + n, 0);
+  return { total, busy: total - ticks[3] - ticks[4] };
+}
+
 export function metricsServer(deps) {
   const { cell, sandbox, kernel } = deps;
+  const backend = cell.backend ?? sandbox.cell_backend;
+  const container = backend === "docker" || backend === "hardened-docker";
+  const guest = backend === "firecracker";
 
-  /** One shell round-trip for every reading we want; cheap and portable. */
   async function probe() {
     await cell.ensureRunning();
-    const r = await cell.exec(
-      [
-        "echo '<<load'",   "cat /proc/loadavg 2>/dev/null || uptime 2>/dev/null || true",
-        "echo '<<mem'",    "cat /proc/meminfo 2>/dev/null | head -5 || true",
-        "echo '<<disk'",   "du -sk . 2>/dev/null | cut -f1 || true",
-        "echo '<<files'",  "find . -type f 2>/dev/null | wc -l || true",
-        "echo '<<procs'",  "ps -e 2>/dev/null | wc -l || ps 2>/dev/null | wc -l || true",
-        "echo '<<end'",
-      ].join("; "),
-      { timeoutMs: 15_000 },
-    );
+    const r = await cell.exec([
+      // Local and unknown backends share the host. Only measure the volume.
+      ...(container ? [containerProbe] : guest ? [guestProbe] : []),
+      "echo '<<disk'", "du -sk . 2>/dev/null | cut -f1",
+      "echo '<<files'", "find . -type f 2>/dev/null | wc -l",
+      "echo '<<end'",
+    ].join("; "), { timeoutMs: 15_000 });
 
     const sections = {};
     let key = null;
@@ -67,30 +116,40 @@ export function metricsServer(deps) {
       if (key) sections[key].push(line);
     }
     const text = (k) => (sections[k] ?? []).join("\n").trim();
-    const num = (k) => {
-      const v = Number(text(k).split(/\s+/)[0]);
-      return Number.isFinite(v) ? v : null;
-    };
-
-    const loadLine = text("load");
-    const loadMatch = loadLine.match(/(\d+\.\d+)\s+(\d+\.\d+)\s+(\d+\.\d+)/);
+    const num = (k) => /^\d+$/.test(text(k)) ? Number(text(k)) : null;
     const diskKb = num("disk");
-
+    let memory = null;
+    let percent = null;
+    let cores = null;
+    if (container) {
+      const total = num("limit"), used = num("mem");
+      if (total > 0 && used != null) {
+        memory = { total, used, available: Math.max(0, total - used) };
+      }
+      const [quota, period] = text("quota").split(/\s+/).map(Number);
+      if (quota > 0 && period > 0) {
+        cores = quota / period;
+        const samples = (sections.cpu ?? []).map((line) => {
+          const [seconds, busy] = line.split(/\s+/).map(Number);
+          return { total: seconds * 1e6 * cores, busy };
+        });
+        percent = cpuPercent(samples[0], samples[1]);
+      }
+    } else if (guest) {
+      memory = parseMeminfo(text("mem"));
+      percent = cpuPercent(guestSample(sections.cpu?.[0]), guestSample(sections.cpu?.[1]));
+      cores = cell.vcpus;
+    }
     return {
-      load: loadMatch ? [Number(loadMatch[1]), Number(loadMatch[2]), Number(loadMatch[3])] : null,
-      memory: parseMeminfo(text("mem")),
+      cpu: percent == null ? null : { percent, cores },
+      memory,
       diskBytes: diskKb == null ? null : diskKb * 1024,
       files: num("files"),
-      // `ps`/`wc -l` counts the header row too.
-      processes: num("procs") == null ? null : Math.max(0, num("procs") - 1),
-      // Why a reading is missing, when it is: a host with no shell, or an image
-      // without /proc, is a different thing from an idle machine, and a panel
-      // that shows zero for both is lying to whoever is looking at it.
-      unavailable: r.failure
-        ? `${r.failure.message}`
-        : (!loadMatch && !parseMeminfo(text("mem")) && diskKb == null
-          ? "this Cell reports no /proc, no uptime and no du — nothing here could be measured"
-          : null),
+      // The guest pipeline sees the probe shell, ls and wc as well.
+      processes: guest && num("procs") != null ? Math.max(0, num("procs") - 3)
+        : container ? num("procs") : null,
+      unavailable: r.failure?.message ?? (memory == null && percent == null && diskKb == null
+        ? "Resource usage could not be measured for this desktop" : null),
     };
   }
 
@@ -98,14 +157,14 @@ export function metricsServer(deps) {
     name: "metrics",
     tools: {
       snapshot: {
-        description: "Current resource usage for this Sandbox: load, memory, disk, processes, and what is enabled.",
+        description: "Current resource usage for this Sandbox: CPU percent of quota, memory, disk, processes, and what is enabled.",
         inputSchema: { type: "object", properties: {} },
         async handler() {
           const p = await probe();
           const ts = Date.now();
           record(sandbox.id, {
             ts,
-            load: p.load?.[0] ?? null,
+            cpuPercent: p.cpu?.percent ?? null,
             memUsed: p.memory?.used ?? null,
             memTotal: p.memory?.total ?? null,
             disk: p.diskBytes,
@@ -116,7 +175,8 @@ export function metricsServer(deps) {
             ...(p.unavailable ? { unavailable: p.unavailable } : {}),
             sandbox: { id: sandbox.id, slug: sandbox.slug, name: sandbox.name, state: sandbox.state },
             cell: { backend: cell.backend ?? sandbox.cell_backend, root: undefined },
-            load: p.load,
+            load: null, // A host load average is never a substitute for Cell CPU usage.
+            cpu: p.cpu,
             memory: p.memory,
             disk: { bytes: p.diskBytes, files: p.files },
             processes: p.processes,

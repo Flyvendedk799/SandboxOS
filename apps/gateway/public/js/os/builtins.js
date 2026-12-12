@@ -685,7 +685,7 @@ const notes = {
 const metrics = {
   mount(host, win, ctx) {
     const grid = h("div.stat-grid");
-    const sparkLoad = h("div.spark", { title: "load, last 24 samples" });
+    const sparkCpu = h("div.spark", { title: "CPU usage, last 24 samples" });
     const sparkMem = h("div.spark.mem", { title: "memory, last 24 samples" });
     const foot = h("div.metrics-foot");
     const note = h("div.ops-error", { hidden: true });
@@ -696,7 +696,7 @@ const metrics = {
     const recent = h("div.w-feed", { style: { padding: "0 12px 12px", marginTop: "0" } });
     const openAudit = (filter) => ctx?.launch?.("audit", filter ?? {});
     fill(host, h("div.app", null, h("div.app-body", null, note, grid,
-      h("div.spark-label", "Load"), sparkLoad, h("div.spark-label", "Memory"), sparkMem, foot,
+      h("div.spark-label", "CPU"), sparkCpu, h("div.spark-label", "Memory"), sparkMem, foot,
       h("div.spark-label", { style: { display: "flex", justifyContent: "space-between" } }, h("span", "Busiest tools, last hour"),
         h("button.app-btn", { onclick: () => openAudit() }, "Audit")),
       busiest,
@@ -723,13 +723,14 @@ const metrics = {
         if (m.unavailable) fill(note, icon("bell", 13), h("span", m.unavailable));
         const mem = m.memory;
         fill(grid,
-          stat("Load", m.load?.[0]?.toFixed(2) ?? "—", m.load ? `${m.load[1]?.toFixed(2)} · ${m.load[2]?.toFixed(2)}` : null),
-          stat("Memory", mem?.used ? fmtBytes(mem.used) : "—", mem?.total ? `of ${fmtBytes(mem.total)}` : null),
+          stat("CPU", m.cpu ? `${m.cpu.percent}%` : "—", m.cpu?.cores ? `${m.cpu.cores} vCPU` : null),
+          stat("Memory", mem?.used != null ? fmtBytes(mem.used) : "—", mem?.total ? `of ${fmtBytes(mem.total)}` : null),
           stat("Processes", m.processes ?? "—", m.jobs != null ? `${m.jobs} supervised` : null),
           stat("Tools", m.tools ?? "—", m.servers?.length ? `${m.servers.length} servers` : null));
         const samples = hist?.samples ?? [];
-        bars(sparkLoad, samples.map((s2) => s2.load ?? 0), Math.max(0.01, ...samples.map((s2) => s2.load ?? 0)));
-        bars(sparkMem, samples.map((s2) => s2.memory?.used ?? s2.mem ?? 0), Math.max(1, ...samples.map((s2) => s2.memory?.used ?? s2.mem ?? 0)));
+        bars(sparkCpu, samples.map((s) => s.cpuPercent).filter(Number.isFinite), 100);
+        const memory = samples.map((s) => s.memUsed).filter(Number.isFinite);
+        bars(sparkMem, memory, mem?.total ?? Math.max(1, ...memory));
         foot.textContent = `${m.servers?.length ?? 0} servers · ports ${m.ports?.join(", ") || "none"} · ${m.disk?.files ?? "—"} files${m.disk?.bytes ? ` · ${fmtBytes(m.disk.bytes)}` : ""}`;
         // Busiest and slowest, from the same audit rollup the explorer reads.
         const byTool = act?.byTool ?? [];

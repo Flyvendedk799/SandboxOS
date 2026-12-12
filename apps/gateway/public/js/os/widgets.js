@@ -52,17 +52,16 @@ const load = {
       let m;
       try { m = await api.mcp("metrics", "snapshot", {}); }
       catch { fill(body, h("span.dim", { style: { fontSize: "11px" } }, "metrics unavailable")); return; }
-      const cpu = m.load?.[0];
+      const cpu = m.cpu?.percent;
       const mem = m.memory;
       const rows = [];
-      rows.push(bar("CPU", cpu == null ? "—" : cpu.toFixed(2), cpu == null ? 0 : Math.min(100, cpu * 100)));
-      if (mem?.total) {
-        rows.push(bar("Memory", `${fmtBytes(mem.used ?? 0)} / ${fmtBytes(mem.total)}`, ((mem.used ?? 0) / mem.total) * 100));
+      rows.push(bar("CPU", cpu == null ? "—" : `${cpu}%`, cpu ?? 0));
+      if (mem?.total && mem.used != null) {
+        rows.push(bar("Memory", `${fmtBytes(mem.used)} / ${fmtBytes(mem.total)}`, (mem.used / mem.total) * 100));
       } else {
         rows.push(bar("Memory", "—", 0));
       }
-      rows.push(bar("Disk", m.disk?.bytes == null ? "—" : fmtBytes(m.disk.bytes),
-        m.disk?.bytes ? Math.min(100, (m.disk.bytes / (50 * 1024 ** 3)) * 100) : 0, "var(--os-sand)"));
+      rows.push(h("div.w-bar", h("div.row", null, h("span", "Disk"), h("span", fmtBytes(m.disk?.bytes)))));
       rows.push(h("div.row", { style: { display: "flex", justifyContent: "space-between", fontSize: "11px", color: "var(--os-text-3)" } },
         h("span", `${m.processes ?? "—"} processes`), h("span", `${m.tools ?? "—"} tools`)));
       fill(body, ...rows);

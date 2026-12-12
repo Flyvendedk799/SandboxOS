@@ -1052,7 +1052,7 @@ async function cmdMetrics() {
   const line = (k, v) => console.log(`${k.padEnd(14)} ${v}`);
   line("sandbox", `${s.sandbox.slug} (${s.sandbox.state})`);
   line("cell", s.cell.backend);
-  line("load", s.load ? s.load.map((n) => n.toFixed(2)).join("  ") : "—");
+  line("cpu", s.cpu ? `${s.cpu.percent}%` : "—");
   line("memory", s.memory?.used != null ? `${human(s.memory.used)} of ${human(s.memory.total)}` : "—");
   line("disk", s.disk.bytes != null ? `${human(s.disk.bytes)} in ${s.disk.files} files` : "—");
   line("processes", s.processes ?? "—");

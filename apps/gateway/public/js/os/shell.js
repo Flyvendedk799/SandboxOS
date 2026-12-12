@@ -107,7 +107,7 @@ export function createScreen({ ctx = {} } = {}) {
   // icons that always look fine are how a dashboard learns to lie.
   const linkEl = h("span.status", { title: "Live connection to the machine" }, icon("wifi", 15));
   const battEl = h("span.status", { hidden: true, title: "Battery" }, icon("battery", 17), h("span.pct"));
-  const loadEl = h("span.status", { hidden: true, title: "Cell load (1 min)" }, icon("metrics", 13), h("span.pct"));
+  const loadEl = h("span.status", { hidden: true, title: "Desktop CPU usage" }, icon("metrics", 13), h("span.pct"));
   let battery = null;
   if (typeof navigator.getBattery === "function") {
     navigator.getBattery().then((b) => {
@@ -125,9 +125,9 @@ export function createScreen({ ctx = {} } = {}) {
   async function readLoad() {
     if (!os.doc?.shell?.menubar?.showStatus) return;
     const m = await api.tryMcp("metrics", "snapshot", {});
-    const l = m?.load?.[0];
-    loadEl.hidden = l == null;
-    if (l != null) loadEl.querySelector(".pct").textContent = l.toFixed(2);
+    const cpu = m?.cpu?.percent;
+    loadEl.hidden = cpu == null;
+    if (cpu != null) loadEl.querySelector(".pct").textContent = `${cpu}%`;
   }
   readLoad();
   setInterval(readLoad, 30_000);

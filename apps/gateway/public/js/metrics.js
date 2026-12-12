@@ -6,7 +6,7 @@
 // dependency-free page loads instantly on a phone over a tunnel.
 
 import {
-  $, $$, h, fill, api, bus, state, slug, fmtBytes, fmtAgo, fmtTime, fmtDuration,
+  $, $$, h, fill, api, bus, state, slug, fmtBytes, fmtAgo, fmtTime,
   emptyState, toastError, toast, dialog, debounce,
 } from "./core.js";
 
@@ -205,8 +205,8 @@ export function initMetrics() {
     const mem = s.memory;
 
     const cards = h("div.stat-grid", null,
-      stat("Load (1m)", s.load ? s.load[0].toFixed(2) : "—", "",
-        sparkline(samples.map((x) => x.load))),
+      stat("CPU", s.cpu ? `${s.cpu.percent}%` : "—", s.cpu?.cores ? `${s.cpu.cores} vCPU` : "",
+        s.cpu ? sparkline(samples.map((x) => x.cpuPercent)) : null),
       stat("Memory used", mem?.used != null ? fmtBytes(mem.used) : "—",
         mem?.total ? `of ${fmtBytes(mem.total)}` : "",
         mem?.used != null ? sparkline(samples.map((x) => x.memUsed), { color: "var(--info)" }) : null),
@@ -226,7 +226,6 @@ export function initMetrics() {
         h("span", `cell: ${s.cell?.backend ?? "—"}`),
         h("span", `state: ${s.sandbox?.state ?? "—"}`),
         h("span", `ports: ${s.ports?.length ? s.ports.join(", ") : "none"}`),
-        h("span", `gateway up ${fmtDuration(s.hostUptimeMs)}`),
       ),
     );
 
