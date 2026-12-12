@@ -1,0 +1,172 @@
+#!/usr/bin/python3 -I
+"""Publish a successful ServerHoster build before starting the isolated gateway."""
+import fcntl
+import json
+import os
+from pathlib import Path
+import re
+import shutil
+import signal
+import sqlite3
+import subprocess
+import sys
+import tempfile
+import time
+import urllib.request
+
+SERVICE = "c8el9OVycyyvDA1_wIxrH"
+UNIT = "serverhoster-app-3020.service"
+DATA = Path("/var/lib/serverhoster/data")
+PROJECT = DATA / "projects" / SERVICE
+STATE = DATA.parent / "sandboxos-releases"
+DATABASE = DATA / "survhub.db"
+RELEASE = re.compile(r"[0-9a-f]{40}-[a-zA-Z0-9_-]{1,80}")
+
+
+def candidate():
+    with sqlite3.connect(f"file:{DATABASE}?mode=ro", uri=True) as db:
+        row = db.execute(
+            "SELECT commit_hash, id, status, branch FROM deployments WHERE service_id=? "
+            "ORDER BY created_at DESC, rowid DESC LIMIT 1", (SERVICE,)
+        ).fetchone()
+    if not row or row[2:] != ("success", "master"):
+        return None
+    sha, deployment = row[:2]
+    if not RELEASE.fullmatch(f"{sha}-{deployment}"):
+        raise ValueError("Invalid deployment identifier")
+    return f"{sha}-{deployment}"
+
+
+def pointer(name):
+    link = STATE / name
+    if not link.is_symlink():
+        return None
+    value = os.readlink(link)
+    if not RELEASE.fullmatch(value):
+        raise ValueError("Invalid release pointer")
+    return value
+
+
+def switch(name, release):
+    temp = STATE / (name + ".next")
+    temp.unlink(missing_ok=True)
+    temp.symlink_to(release)
+    temp.replace(STATE / name)
+
+
+def check_checkout(sha):
+    head = subprocess.check_output(
+        ["/usr/bin/git", "rev-parse", "HEAD"], cwd=PROJECT, text=True, timeout=10
+    ).strip()
+    if head != sha:
+        raise ValueError("Checkout changed during publication")
+
+
+def stage(release):
+    dest = STATE / release
+    sha = release[:40]
+    check_checkout(sha)
+    if dest.is_dir():
+        return
+    with tempfile.TemporaryDirectory(dir=STATE, prefix=".stage-") as tmp:
+        app = Path(tmp) / "app"
+        app.mkdir()
+        subprocess.run([
+            "/usr/bin/rsync", "-rltp", "--safe-links", "--chmod=a+rX,go-w",
+            "--exclude=.git", "--exclude=.env*", "--exclude=.npmrc",
+            "--exclude=.sandboxos-build", "--", f"{PROJECT}/", str(app)
+        ], check=True, timeout=120)
+        app.chmod(0o755)
+        if not (app / "node_modules").is_dir():
+            raise ValueError("Missing installed dependencies")
+        subprocess.run(["/usr/local/bin/node", "--check", "apps/gateway/src/index.js"],
+                       cwd=app, timeout=15, check=True)
+        check_checkout(sha)
+        if candidate() != release:
+            raise ValueError("A newer deployment superseded this release")
+        (app / ".sandboxos-build").write_text(f"SANDBOXOS_BUILD={sha}\n")
+        app.rename(dest)
+
+
+def systemctl(action):
+    subprocess.run(["/usr/bin/systemctl", action, UNIT], check=True, timeout=45)
+
+
+def healthy(release):
+    for _ in range(24):
+        try:
+            with urllib.request.urlopen("http://127.0.0.1:3020/health", timeout=1) as response:
+                info = json.load(response)
+            if info.get("ok") and info.get("build", {}).get("commit") == release[:12]:
+                return True
+        except (OSError, ValueError):
+            pass
+        time.sleep(0.5)
+    return False
+
+
+def activate(release):
+    systemctl("stop")
+    switch("current", release)
+    systemctl("start")
+    if not healthy(release):
+        raise RuntimeError(f"Health check failed for {release[:12]}")
+
+
+def publish():
+    former = pointer("current")
+    release = candidate()
+    if not release or release == former:
+        if not former:
+            raise RuntimeError("No successful SandboxOS deployment available")
+        return
+    try:
+        stage(release)
+        if former:
+            switch("previous", former)
+        activate(release)
+    except (OSError, ValueError, RuntimeError, subprocess.SubprocessError) as error:
+        print(f"SandboxOS publication failed: {error}", flush=True)
+        if not former:
+            raise
+        if pointer("current") != former:
+            activate(former)
+        with sqlite3.connect(DATABASE, timeout=10) as db:
+            db.execute(
+                "UPDATE deployments SET status='failed', failure_stage='starting', "
+                "build_log=coalesce(build_log,'') || ? WHERE id=? AND service_id=? AND status='success'",
+                (f"\nSandboxOS publication failed: {error}\n", release[41:], SERVICE)
+            )
+        return
+    print(f"Published SandboxOS {release}", flush=True)
+    for path in STATE.iterdir():
+        if RELEASE.fullmatch(path.name) and path.name not in (former, release) and not path.is_symlink():
+            shutil.rmtree(path)
+
+
+def stop(*_):
+    systemctl("stop")
+    raise SystemExit(0)
+
+
+def main():
+    os.umask(0o077)
+    signal.signal(signal.SIGTERM, stop)
+    signal.signal(signal.SIGINT, stop)
+    with (STATE / "publish.lock").open("a") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        if sys.argv[1:] == ["--bootstrap"]:
+            if pointer("current"):
+                raise RuntimeError("Already bootstrapped")
+            release = candidate()
+            if not release:
+                raise RuntimeError("No successful master deployment")
+            stage(release)
+            switch("current", release)
+            return
+        publish()
+    os.execv("/usr/local/bin/serverhoster-supervise", ["serverhoster-supervise", "3020"])
+
+
+if __name__ == "__main__":
+    main()
