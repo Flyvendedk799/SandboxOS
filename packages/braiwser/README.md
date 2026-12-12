@@ -9,6 +9,18 @@ as Braiwser human input — clicks, typing, scrolling, back/forward, tabs.
 It works on a brand-new machine with nothing configured: type an address or a search.
 Configuration is only for the specialised cases (ports, egress policy, limits).
 
+## Live display
+
+The active viewer streams Chromium JPEGs over a same-origin WebSocket with
+the desktop session and `net.browse` grant. The gateway keeps up to two
+unacknowledged frames and replaces pending frames with the newest one.
+Hiding the viewer detaches the stream. Additional viewers and connections
+without WebSockets use the HTTP frame endpoint and retry automatically.
+
+To check the viewer with an installed runtime, set `SANDBOXOS_BRAIWSER_ROOT`
+and run `node scripts/braiwser-perf.mjs`. The test uses a disposable desktop,
+counts image loads over four seconds and checks input, visibility and recovery.
+
 ## Runtime
 
 Braiwser is not vendored. `runtime.json` pins one revision, and the host installs that

@@ -93,6 +93,7 @@ export class BraiwserSessions {
     const rec = this.sessions.get(key);
     if (!rec) return false;
     this.sessions.delete(key);
+    rec.stopStream?.();
     for (const ws of rec.sockets) { try { ws.close(); } catch {} }
     rec.sockets.clear();
     await rec.session.close().catch(() => {});

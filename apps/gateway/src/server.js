@@ -65,6 +65,7 @@ import { seedVolume } from "../../../packages/cell/src/seed.js";
 import { runCommand } from "../../../packages/command-central/src/console.js";
 import { runTurn, renderTranscript } from "../../../packages/assistant/src/assistant.js";
 import { Scheduler } from "../../../packages/scheduler/src/scheduler.js";
+import { streamWindow } from "../../../packages/braiwser/src/stream.js";
 import { upgradeWebSocket } from "../../../packages/pty/src/index.js";
 import { attachSession } from "../../../packages/kernel/src/pty-sessions.js";
 import {
@@ -2298,7 +2299,7 @@ async function handleUpgrade(req, socket, head) {
   const slug   = segments[1] ?? "";
   const action = segments[2] ?? "";
 
-  if (action !== "pty" && action !== "p") { socket.destroy(); return; }
+  if (action !== "pty" && action !== "p" && action !== "braiwser") { socket.destroy(); return; }
 
   const sandbox = getSandboxBySlug(slug);
   if (!sandbox) { socket.destroy(); return; }
@@ -2308,6 +2309,18 @@ async function handleUpgrade(req, socket, head) {
 
   const held = grantsFor(principal.id, sandbox.id);
   if (!held.length) { socket.destroy(); return; }
+
+  if (action === "braiwser") {
+    const wid = segments[3];
+    if (segments.length !== 5 || segments[4] !== "stream" || !/^[A-Za-z0-9_-]{1,80}$/.test(wid)
+        || req.headers.origin !== requestOrigin(req) || !authorize(held, "net", "browse")) return socket.destroy();
+    const rec = braiwser.get(BraiwserSessions.key(sandbox.id, wid));
+    if (!rec || braiwserOwners.get(sandbox.id) !== principal.id) return socket.destroy();
+    const ws = upgradeWebSocket(req, socket, head);
+    if (ws) streamWindow(rec, ws, () => authenticate(req)?.id === principal.id
+      && braiwserOwners.get(sandbox.id) === principal.id && authorize(grantsFor(principal.id, sandbox.id), "net", "browse"));
+    return;
+  }
 
   // Port-preview upgrades (dev-server HMR / live reload) tunnel straight into the
   // Cell rather than through the PTY bridge.

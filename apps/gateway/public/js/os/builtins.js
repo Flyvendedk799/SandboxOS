@@ -936,7 +936,15 @@ const browser = {
       if (!res.ok) throw Object.assign(new Error(data.error ?? res.statusText), { code: data.code });
       return data;
     }
-    const send = (input) => { if (!opened) return; kick(); req("input", { body: input }).catch(() => {}); };
+    const send = (input) => {
+      if (!opened || stopped) return;
+      if (stream?.readyState === WebSocket.OPEN && !["reload", "back", "forward"].includes(input.kind)) {
+        stream.send(JSON.stringify(input));
+        return;
+      }
+      kick();
+      req("input", { body: input }).catch(() => {});
+    };
     ctx?.bindReload?.(() => send({ kind: "reload" }));
     async function tabOp(op, id) { if (!opened) return; kick(); await req("tab", { body: { op, id } }).catch((e) => toastError("Tab", e)); }
 
@@ -1079,15 +1087,85 @@ const browser = {
     }
 
     // ── frames ──
+    // Keep at most one decode in progress and one waiting. State packets
+    // are JSON, image packets are raw JPEGs on the same ordered connection.
+    let stream = null, retryAt = 0, backoff = 1500, deadline, heartbeat, visible = true;
+    function disconnect() {
+      const current = stream;
+      stream = null;
+      clearTimeout(deadline);
+      clearInterval(heartbeat);
+      current?.close();
+    }
+    function visibility() {
+      if (document.hidden || !visible) { disconnect(); clearTimeout(timer); }
+      else if (opened) kick();
+    }
+    const observer = new IntersectionObserver(([entry]) => { visible = entry.isIntersecting; visibility(); });
+    observer.observe(body);
+    document.addEventListener("visibilitychange", visibility);
+    function connectStream() {
+      const url = new URL(`${base}/${wid}/stream`, location.href);
+      url.protocol = location.protocol === "https:" ? "wss:" : "ws:";
+      const socket = stream = new WebSocket(url);
+      socket.binaryType = "arraybuffer";
+      let decoding = false, waiting, lastMessage = Date.now();
+      function fallback() {
+        if (stream !== socket) return;
+        disconnect();
+        etag = null;
+        retryAt = Date.now() + backoff;
+        backoff = Math.min(30000, backoff * 2);
+        kick();
+      }
+      socket.onclose = socket.onerror = fallback;
+      deadline = setTimeout(fallback, 4000);
+      heartbeat = setInterval(() => {
+        if (Date.now() - lastMessage > 20000) return fallback();
+        if (socket.readyState === WebSocket.OPEN) socket.send("ping");
+      }, 10000);
+      function display(data) {
+        if (decoding) { waiting = data; return; }
+        decoding = true;
+        const previous = objectUrl;
+        objectUrl = URL.createObjectURL(new Blob([data], { type: "image/jpeg" }));
+        img.onload = () => {
+          if (stream !== socket) return;
+          clearTimeout(deadline);
+          backoff = 1500;
+          decoding = false;
+          if (socket.readyState === WebSocket.OPEN) socket.send("ack");
+          if (waiting) { const next = waiting; waiting = null; display(next); }
+        };
+        img.onerror = fallback;
+        img.src = objectUrl;
+        if (previous) URL.revokeObjectURL(previous);
+      }
+      socket.onmessage = ({ data }) => {
+        if (stream !== socket) return;
+        lastMessage = Date.now();
+        const bytes = new Uint8Array(data);
+        if (bytes[0] === 0xff) return display(bytes);
+        const state = JSON.parse(new TextDecoder().decode(bytes));
+        if (!state.tabs) return;
+        img.dataset.w = state.width;
+        img.dataset.h = state.height;
+        applyState(state);
+      };
+    }
     function schedule(ms) {
       clearTimeout(timer);
       if (stopped) return;
       timer = setTimeout(tick, ms);
     }
     async function tick() {
-      if (stopped || !opened || capturing) return;
+      if (stopped || !opened || capturing || stream || !visible) return;
       // Nobody is looking: a hidden tab or a minimised window costs nothing.
       if (document.hidden || !body.isConnected || body.offsetParent === null) return schedule(1000);
+      if (Date.now() >= retryAt) {
+        try { connectStream(); return; }
+        catch { disconnect(); retryAt = Date.now() + 30000; }
+      }
       capturing = true;
       try {
         const res = await fetch(`${base}/${wid}/frame`, {
@@ -1100,6 +1178,8 @@ const browser = {
           if (res.status === 200) {
             etag = res.headers.get("ETag");
             const blob = await res.blob();
+            if (stopped) return;
+            img.onerror = null;
             const next = URL.createObjectURL(blob);
             img.onload = () => { if (objectUrl && objectUrl !== next) URL.revokeObjectURL(objectUrl); objectUrl = next; };
             img.src = next;
@@ -1109,7 +1189,7 @@ const browser = {
         }
       } catch { /* the next tick tries again */ }
       finally { capturing = false; }
-      schedule(Date.now() < busyUntil ? 120 : 700);
+      schedule(Date.now() < busyUntil ? 30 : 700);
     }
 
     function applyState(st) {
@@ -1145,9 +1225,9 @@ const browser = {
     img.addEventListener("contextmenu", (e) => { e.preventDefault(); const p = at(e); if (p) send({ kind: "contextmenu", ...p }); });
     let lastMove = 0;
     img.addEventListener("mousemove", (e) => {
-      if (Date.now() - lastMove < 150) return;
+      if (Date.now() - lastMove < (stream ? 32 : 150)) return;
       lastMove = Date.now(); const p = at(e);
-      if (p && opened) req("input", { body: { kind: "move", ...p } }).catch(() => {});
+      if (p && opened) send({ kind: "move", ...p });
     });
     let wheel = { x: 0, y: 0 }, wheelTimer = null;
     view.addEventListener("wheel", (e) => {
@@ -1157,7 +1237,7 @@ const browser = {
         const clamp = (n) => Math.max(-4096, Math.min(4096, Math.round(n)));
         send({ kind: "scroll", deltaX: clamp(wheel.x), deltaY: clamp(wheel.y) });
         wheel = { x: 0, y: 0 }; wheelTimer = null;
-      }, 60);
+      }, stream ? 16 : 40);
     }, { passive: false });
     view.addEventListener("keydown", (e) => {
       // Paste arrives as its own event with the text; let the browser raise it.
@@ -1191,6 +1271,9 @@ const browser = {
 
     return () => {
       stopped = true; frameRequests.abort();
+      disconnect(); observer.disconnect();
+      document.removeEventListener("visibilitychange", visibility);
+      clearTimeout(wheelTimer); clearTimeout(ro.t); clearTimeout(flash.t);
       clearTimeout(timer); clearTimeout(statusTimer); clearTimeout(rescan); ro.disconnect();
       if (objectUrl) URL.revokeObjectURL(objectUrl);
       // Closing the window closes its browser. The desktop going away (a reload,
