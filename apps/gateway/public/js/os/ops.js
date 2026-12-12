@@ -34,16 +34,28 @@ function frame(host, { bar, body }) {
   fill(host, h("div.app", null, bar, body));
 }
 
-/** Poll while the window is open. Returns a stopper the mount hands back. */
-function poll(fn, ms) {
-  let stopped = false;
+/** Let a missed poll sleep until both the desktop and panel are visible. */
+export function poll(host, fn, ms) {
+  const panel = host.closest(".os-window");
+  let stopped = false, missed = false;
+  const resume = () => { if (missed && !document.hidden && !panel?.hidden) tick(); };
+  const observer = new MutationObserver(resume);
+  if (panel) observer.observe(panel, { attributes: true, attributeFilter: ["hidden"] });
+  document.addEventListener("visibilitychange", resume);
   const tick = async () => {
     if (stopped) return;
+    missed = document.hidden || !!panel?.hidden;
+    if (missed) return;
     try { await fn(); } catch { /* the panel shows its own error */ }
     if (!stopped) timer = setTimeout(tick, ms);
   };
   let timer = setTimeout(tick, ms);
-  return () => { stopped = true; clearTimeout(timer); };
+  return () => {
+    stopped = true;
+    clearTimeout(timer);
+    observer.disconnect();
+    document.removeEventListener("visibilitychange", resume);
+  };
 }
 
 /** A state that reads as a state: running, exited, failed, denied. */
@@ -275,7 +287,7 @@ const jobs = {
     }
 
     refresh();
-    const stop = poll(async () => { if (follow || tab === "schedule") await refresh(); }, 2000);
+    const stop = poll(host, async () => { if (follow || tab === "schedule") await refresh(); }, 2000);
     return () => stop();
   },
 };
@@ -411,7 +423,7 @@ const ports = {
     const preview = (port) => ctx.launch?.("browser", { port, path: "/" });
 
     refresh();
-    const stop = poll(refresh, 4000);
+    const stop = poll(host, refresh, 4000);
     return () => stop();
   },
 };
@@ -526,7 +538,7 @@ const agents = {
     }
 
     refresh();
-    const stop = poll(refresh, 3000);
+    const stop = poll(host, refresh, 3000);
     return () => stop();
   },
 };
@@ -1001,7 +1013,7 @@ const audit = {
     }
 
     refresh();
-    const stop = poll(refresh, 5000);
+    const stop = poll(host, refresh, 5000);
     return () => stop();
   },
 };

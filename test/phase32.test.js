@@ -141,8 +141,9 @@ test("the built-ins are wired into the shell, not just listed", () => {
   for (const id of ["jobs", "ports", "agents", "secrets", "sync", "access", "audit"]) {
     assert.ok(new RegExp(`^const ${id} = \\{`, "m").test(ops), `ops.js has no app called ${id}`);
     assert.ok(new RegExp(`\\b${id}\\b`).test(exported), `${id} is not in OPS_APPS`);
+    assert.ok(builtins.includes(`${id}: ops`), `${id} is not registered in the shell`);
   }
-  assert.ok(builtins.includes("...OPS_APPS"), "builtins.js does not mount the ops apps");
+  assert.match(builtins, /const ops = deferredApp.*import\("\.\/ops\.js"\).*OPS_APPS/);
 });
 
 test("a session killed while it is still starting does not survive its own birth", async () => {

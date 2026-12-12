@@ -32,7 +32,7 @@ export function createScreen(host, { cols = 80, rows = 24 } = {}) {
 
   /** A buffer: lines, the index of the screen's first row, and the cursor. */
   function newBuffer(keepScrollback) {
-    const b = { lines: [], top: 0, row: 0, col: 0, scrollback: keepScrollback, savedRow: 0, savedCol: 0, scrollTop: 0, scrollBottom: rows - 1 };
+    const b = { lines: [], paintFrom: 0, top: 0, row: 0, col: 0, scrollback: keepScrollback, savedRow: 0, savedCol: 0, scrollTop: 0, scrollBottom: rows - 1 };
     for (let i = 0; i < rows; i += 1) b.lines.push(newLine());
     return b;
   }
@@ -82,6 +82,7 @@ export function createScreen(host, { cols = 80, rows = 24 } = {}) {
           for (let k = 0; k < drop; k += 1) buf.lines[k].node?.remove();
           buf.lines.splice(0, drop);
           buf.top -= drop;
+          buf.paintFrom = Math.max(0, buf.paintFrom - drop);
         }
       } else {
         // Inside a region (or the alt buffer): lines shift, nothing is kept.
@@ -124,7 +125,7 @@ export function createScreen(host, { cols = 80, rows = 24 } = {}) {
       for (let r = 0; r < rows; r += 1) { const l = line(r); l.chars.length = 0; l.cls.length = 0; markDirty(r); }
       if (mode === 3 && buf.scrollback) {
         for (let k = 0; k < buf.top; k += 1) buf.lines[k].node?.remove();
-        buf.lines.splice(0, buf.top); buf.top = 0;
+        buf.lines.splice(0, buf.top); buf.top = buf.paintFrom = 0;
       }
       return;
     }
@@ -209,6 +210,7 @@ export function createScreen(host, { cols = 80, rows = 24 } = {}) {
       for (const l of alt.lines) l.node?.remove();
       alt = null;
       buf = main;
+      main.paintFrom = 0;
       for (const l of main.lines) l.node = null;
     }
   }
@@ -333,7 +335,9 @@ export function createScreen(host, { cols = 80, rows = 24 } = {}) {
     cursor.dirty = true;
     lastCursorLine = cursor;
     let before = null;
-    for (let i = buf.lines.length - 1; i >= 0; i -= 1) {
+    // Only rows that were on screen at the last paint (or added since)
+    // can change. Include rows that scrolled off during this frame.
+    for (let i = buf.lines.length - 1; i >= buf.paintFrom; i -= 1) {
       const l = buf.lines[i];
       if (!l.node) {
         l.node = document.createElement("div");
@@ -346,6 +350,7 @@ export function createScreen(host, { cols = 80, rows = 24 } = {}) {
       renderLine(l, l === cursor ? buf.col : -1);
       l.dirty = false;
     }
+    buf.paintFrom = buf.top;
     if (atBottom || buf === alt) host.scrollTop = host.scrollHeight;
   }
 

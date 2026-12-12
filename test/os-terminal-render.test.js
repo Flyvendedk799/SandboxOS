@@ -36,6 +36,20 @@ test("terminal scrollback preserves unchanged rows and moves the cursor in one f
   screen.write("\x1b[A");
   frame();
   assert.deepEqual(cursors(), [nodes.at(-2)]);
+  // A burst can move edited lines into history before the next paint.
+  screen.write("\rchanged" + "\r\nrow".repeat(8));
+  frame();
+  assert.equal(text(nodes.at(-9)), "changed");
+  assert.deepEqual(cursors(), [nodes.at(-1)]);
+  screen.write("\x1b[?1049hfull screen");
+  frame();
+  assert.equal(nodes.length, 4);
+  assert.equal(text(nodes[0]), "full screen ");
+  screen.write("\x1b[?1049l");
+  frame();
+  assert.equal(nodes.length, 3004);
+  assert.equal(text(nodes.at(-9)), "changed");
+  assert.deepEqual(cursors(), [nodes.at(-1)]);
   screen.clear();
   frame();
   assert.deepEqual(nodes.map(text), [" ", "", "", ""]);

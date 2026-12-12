@@ -221,9 +221,16 @@ export function createDesktop({ root, ctx = {} }) {
     for (const [, entry] of widgets) entry.frame?.contentWindow?.postMessage({ __sbx: 1, id: "event", type: "event", event: "visibility", detail: { visible: shelfOpen } }, "*");
   }
 
+  let dotsKey;
   function paintDots(d) {
     if (d.workspaces.length < 2) { dots.hidden = true; return; }
     dots.hidden = false;
+    const key = JSON.stringify(d.workspaces.map(({ n, name }) => [n, name]));
+    if (dotsKey === key) {
+      d.workspaces.forEach((w, i) => dots.children[i].classList.toggle("on", w.n === d.activeWorkspace));
+      return;
+    }
+    dotsKey = key;
     dots.replaceChildren(...d.workspaces.map((w) => h("button", {
       class: w.n === d.activeWorkspace ? "on" : "",
       title: w.name, "aria-label": `Workspace ${w.n}: ${w.name}`,
@@ -275,12 +282,14 @@ export function createDesktop({ root, ctx = {} }) {
     // On a phone, "floating windows" is the wrong answer to a real question. The
     // document does not change — the same desktop, the same revision — but only
     // the front window is shown, full-bleed, and the dock becomes the switcher.
-    if (rect.w < COMPACT_WIDTH) {
+    const compact = rect.w < COMPACT_WIDTH;
+    const hidden = w.min || w.ws !== doc().activeWorkspace || (compact && w.id !== front);
+    if (el.hidden !== hidden) el.hidden = hidden;
+    if (compact) {
       Object.assign(el.style, { left: "0px", top: "0px", width: `${rect.w}px`, height: `${rect.h}px` });
       // Only the front window is shown, so its document z is moot here — and
       // the phone chrome (dots, shelf) must sit above it.
       el.style.zIndex = "2";
-      el.hidden = w.min || w.ws !== doc().activeWorkspace || w.id !== front;
       return;
     }
     if (w.max) {
@@ -292,7 +301,6 @@ export function createDesktop({ root, ctx = {} }) {
       Object.assign(el.style, { left: `${w.x}px`, top: `${w.y}px`, width: `${w.w}px`, height: `${w.h}px` });
     }
     el.style.zIndex = String(w.z);
-    el.hidden = w.min || w.ws !== doc().activeWorkspace;
   }
 
   /** Which snap region a pointer at (x,y) inside the desktop is asking for. */
@@ -532,7 +540,7 @@ export function createDesktop({ root, ctx = {} }) {
     el.addEventListener("pointerdown", (e) => raise(win.id, e.shiftKey), true);
 
     root.append(el);
-    return { el, body, title, bar, frame, stop, app: win.app };
+    return { el, body, title, bar, grip, frame, stop, app: win.app };
   }
 
   function closeWindow(id) {
@@ -798,8 +806,8 @@ export function createDesktop({ root, ctx = {} }) {
     const openHere = d.windows.filter((w) => w.ws === d.activeWorkspace && !w.min);
     const compact = rect.w < COMPACT_WIDTH;
     root.classList.toggle("compact", compact);
-    dots.hidden = !compact;
     if (compact) paintDots(d);
+    else dots.hidden = true;
     shelf.hidden = !compact || !d.widgets.some((g) => g.ws === d.activeWorkspace);
     if (!compact && shelfOpen) toggleShelf(false);
     const tiled = !compact && d.wm.mode === "tiling" ? tileBoxes(openHere.filter((w) => !w.max), rect) : null;
@@ -820,7 +828,7 @@ export function createDesktop({ root, ctx = {} }) {
       entry.el.classList.toggle("selected", design() && (os.sel.id === w.id || os.sel.ids?.includes(w.id)));
       entry.el.classList.toggle("front", w.id === front);
       entry.el.classList.toggle("draggable", !compact && d.wm.mode === "floating" && !w.max);
-      entry.el.querySelector(".os-resize").hidden = compact || d.wm.mode === "tiling" || w.max;
+      entry.grip.hidden = compact || d.wm.mode === "tiling" || w.max;
       if (gesture?.el !== entry.el) placeWindow(entry.el, w, tiles, front, rect);
     }
 
