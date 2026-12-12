@@ -196,34 +196,43 @@ export function createScreen({ ctx = {} } = {}) {
   }
 
   // ── dock ──────────────────────────────────────────────────────────────────
-  let dockKey, dockApps;
+  let dockKey;
+  function dockWindows(id) {
+    return os.doc.windows.filter((w) => w.app === id && w.ws === os.doc.activeWorkspace);
+  }
   function renderDock() {
     const d = os.doc;
     const cfg = d.shell.dock;
-    const key = JSON.stringify([cfg, d.activeWorkspace, d.windows.map(({ id, app, ws, z, min }) => [id, app, ws, z, min])]);
-    if (key === dockKey && dockApps === os.snap.apps) return;
+    // Focus and minimize change what a click does, but only the running
+    // dots affect the dock's appearance. Read window details at click time.
+    const running = new Set();
+    for (const w of d.windows) if (w.ws === d.activeWorkspace) running.add(w.app);
+    const apps = new Map((os.snap.apps ?? []).map((app) => [app.id, app]));
+    const pinned = cfg.pinned.map((id) => apps.get(id)).filter(Boolean);
+    const key = JSON.stringify([cfg, pinned.map(({ id, name, hue, icon }) => [id, name, hue, icon, running.has(id)])]);
+    if (key === dockKey) return;
     dockKey = key;
-    dockApps = os.snap.apps;
     dock.className = `os-dock ${cfg.position}${cfg.autohide ? " autohide" : ""}`;
     dock.hidden = !cfg.visible || cfg.position === "hidden";
     const size = cfg.size;
-    fill(dock, ...cfg.pinned.map((id) => {
-      const meta = (os.snap.apps ?? []).find((a) => a.id === id);
-      if (!meta) return null;
-      const mine = d.windows.filter((w) => w.app === id && w.ws === d.activeWorkspace);
+    fill(dock, ...pinned.map((meta) => {
+      const id = meta.id;
       return h("button.dock-app", {
         title: meta.name,
         "aria-label": meta.name,
         style: { width: `${size}px`, height: `${size}px`, background: tint(meta.hue), color: meta.hue },
         // On a phone the dock is the app switcher: tap brings the app's window
         // to the front rather than opening another one.
-        onclick: () => (mine.length && (mine.every((w) => w.min) || desktopEl.classList.contains("compact"))
-          ? call("focus", { id: [...mine].sort((a, b) => b.z - a.z)[0].id })
-          : launch(id)),
-        oncontextmenu: (e) => { e.preventDefault(); dockMenu(e, meta, mine); },
+        onclick: () => {
+          const mine = dockWindows(id);
+          return mine.length && (mine.every((w) => w.min) || desktopEl.classList.contains("compact"))
+            ? call("focus", { id: mine.sort((a, b) => b.z - a.z)[0].id })
+            : launch(id);
+        },
+        oncontextmenu: (e) => { e.preventDefault(); dockMenu(e, meta, dockWindows(id)); },
       }, icon(iconName(meta.icon), Math.round(size / 2)),
         h("span.lbl", meta.name),
-        h("span.dot", { style: { background: mine.length ? meta.hue : "transparent" } }));
+        h("span.dot", { style: { background: running.has(id) ? meta.hue : "transparent" } }));
     }));
   }
 
@@ -406,11 +415,10 @@ export function createScreen({ ctx = {} } = {}) {
       return out;
     };
 
-    const all = [...actions()];
+    let all = actions();
 
     function paint() {
       const q = input.value.trim().toLowerCase();
-      const matched = q ? all.filter((r) => r.name.toLowerCase().includes(q) || r.sub.toLowerCase().includes(q)) : all;
       const fileRows = [...paths.slice(0, 4).map(p => ({
         name: p.split("/").pop(), sub: p, icon: "files",
         run: () => { rememberFile(p); launch("files", { file: p }); },
@@ -418,7 +426,12 @@ export function createScreen({ ctx = {} } = {}) {
         name: m.text.trim() || m.path, sub: m.path + " · line " + m.line, icon: "files",
         run: () => { rememberFile(m.path); launch("files", { file: m.path, line: m.line }); },
       }))];
-      rows = [...matched.slice(0, Math.max(2, 10 - fileRows.length)), ...fileRows];
+      rows = [];
+      for (const r of all) {
+        if (!q || r.name.toLowerCase().includes(q) || r.sub.toLowerCase().includes(q)) rows.push(r);
+        if (rows.length >= 10 - fileRows.length) break;
+      }
+      rows.push(...fileRows);
       cursor = Math.min(cursor, Math.max(0, rows.length - 1));
       fill(results, ...(rows.length ? rows.map((r, i) => h("button.spot-row", {
         class: i === cursor ? "on" : "",
@@ -450,16 +463,20 @@ export function createScreen({ ctx = {} } = {}) {
     }
     input.addEventListener("input", search);
     input.addEventListener("keydown", (e) => {
-      if (e.key === "ArrowDown") { e.preventDefault(); cursor = Math.min(rows.length - 1, cursor + 1); paint(); }
-      else if (e.key === "ArrowUp") { e.preventDefault(); cursor = Math.max(0, cursor - 1); paint(); }
-      else if (e.key === "Enter") { e.preventDefault(); const r = rows[cursor]; hideOverlay(); r?.run(); }
+      if (e.key === "ArrowDown" || e.key === "ArrowUp") {
+        e.preventDefault();
+        const next = cursor + (e.key === "ArrowDown" ? 1 : -1);
+        if (next < 0 || next >= rows.length) return;
+        results.children[cursor].classList.remove("on");
+        cursor = next;
+        results.children[cursor].classList.add("on");
+      } else if (e.key === "Enter") { e.preventDefault(); const r = rows[cursor]; hideOverlay(); r?.run(); }
       else if (e.key === "Escape") hideOverlay();
     });
     search();
     if (!toolIndex) indexTools().then(() => {
       if (!input.isConnected) return;
-      all.length = 0;
-      all.push(...actions());
+      all = actions();
       paint();
     });
 

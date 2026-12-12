@@ -110,6 +110,22 @@ try {
   const snapped = doc.windows.find(w => w.id === result.id);
   assert.equal(snapped.x, doc.wm.gap);
   assert.equal(snapped.w, Math.floor((desktop.width - 3 * doc.wm.gap) / 2));
+  // Verify startup ordering independently of machine speed. Even when the
+  // shell is blocked, the snapshot must be able to finish downloading.
+  const gate = Promise.withResolvers();
+  await page.route(/\/js\/os\/shell\.js(?:\?|$)/, async route => {
+    await gate.promise;
+    await route.continue();
+  });
+  const snapshot = page.waitForResponse(origin + "/os/doc");
+  try {
+    await page.reload({ waitUntil: "commit" });
+    assert.ok((await snapshot).ok());
+    assert.equal(await page.locator(".os-window").count(), 0);
+  } finally {
+    gate.resolve();
+  }
+  await page.waitForSelector(".os-window");
   assert.deepEqual(errors, []);
 } finally {
   await browser.close();
